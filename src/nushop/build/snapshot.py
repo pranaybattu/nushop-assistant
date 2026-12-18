@@ -156,8 +156,9 @@ def load_snapshot(raw_dir: str | Path = "data/raw", force: bool = False) -> Snap
     if snapshot is None:
         snapshot = build_snapshot(raw_dir)
         cache.parent.mkdir(parents=True, exist_ok=True)
-        # Write then rename, so a crash never leaves a half-written pickle behind.
-        tmp = cache.with_suffix(".tmp")
+        # Write then rename, so a crash never leaves a half-written pickle behind. The pid
+        # keeps two processes rebuilding at once from writing into the same temp file.
+        tmp = cache.with_suffix(f".{os.getpid()}.tmp")
         with tmp.open("wb") as f:
             pickle.dump(snapshot, f)
         os.replace(tmp, cache)
