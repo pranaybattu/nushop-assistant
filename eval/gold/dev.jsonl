@@ -24,8 +24,8 @@
 {"id": "dev-24", "message": "the delivery person was rude", "route": "help", "constraints": [], "price_rel": null, "not_flashy": false, "expect": {"abstain": true}}
 {"id": "dev-25", "message": "hi", "route": "chitchat", "constraints": [], "price_rel": null, "not_flashy": false, "expect": {}}
 {"id": "chain-1", "message": "navy shirt in L under 1500", "route": "product", "constraints": [{"field": "category", "op": "in", "values": ["Shirts"]}, {"field": "color", "op": "in", "values": ["Navy"]}, {"field": "size", "op": "in", "values": ["L"]}, {"field": "price", "op": "lt", "values": [1500]}], "price_rel": null, "not_flashy": false, "expect": {}}
-{"id": "chain-2", "message": "then show white", "route": "clarify", "constraints": [], "price_rel": null, "not_flashy": false, "expect": {"no_context": true}}
-{"id": "chain-3", "message": "under 1200", "route": "clarify", "constraints": [], "price_rel": null, "not_flashy": false, "expect": {"no_context": true}}
+{"id": "chain-2", "message": "then show white", "route": "product", "constraints": [{"field": "color", "op": "in", "values": ["White"]}], "price_rel": null, "not_flashy": false, "expect": {"no_context": true}}
+{"id": "chain-3", "message": "under 1200", "route": "product", "constraints": [{"field": "price", "op": "lt", "values": [1200]}], "price_rel": null, "not_flashy": false, "expect": {}}
 {"id": "chain-4", "message": "cheapest trousers", "route": "product", "constraints": [{"field": "category", "op": "in", "values": ["Trousers"]}], "price_rel": null, "not_flashy": false, "expect": {"sort": "price_asc"}}
-{"id": "chain-5", "message": "actually in waist 30", "route": "clarify", "constraints": [], "price_rel": null, "not_flashy": false, "expect": {"no_context": true}}
-{"id": "chain-6", "message": "any in beige", "route": "clarify", "constraints": [], "price_rel": null, "not_flashy": false, "expect": {"no_context": true}}
+{"id": "chain-5", "message": "actually in waist 30", "route": "product", "constraints": [{"field": "waist", "op": "in", "values": [30]}], "price_rel": null, "not_flashy": false, "expect": {"no_context": true}}
+{"id": "chain-6", "message": "any in beige", "route": "product", "constraints": [{"field": "color", "op": "in", "values": ["Beige"]}], "price_rel": null, "not_flashy": false, "expect": {"no_context": true}}

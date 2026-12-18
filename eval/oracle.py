@@ -20,21 +20,34 @@ Gold = dict[str, Any]
 _GARMENTS = {"Kurta": "Kurtas", "Shirt": "Shirts", "Trousers": "Trousers", "Dress": "Dresses"}
 _STRICT_TO_INCLUSIVE = {"lt": "le", "gt": "ge"}
 _FLASHY = ["sequin", "beaded"]
+_NEVER_RELAXED = {"category", "size", "waist", "inseam"}
+_EXCLUSIONS = {"not_in", "not_contains"}
+# Which price ops belong to each side of a budget.
+_PRICE_SIDES = {"price_max": {"lt", "le"}, "price_min": {"gt", "ge"}}
 
 
-def _parse_bare_title(title: str) -> dict[str, Any]:
+def _parse_bare_title(title: str, cuts: dict[str, str]) -> dict[str, Any]:
     """Split "<material> <Garment> - <Colour> - <Size|W##>" into known facts.
 
-    Raises ValueError on any other shape, so a catalog change cannot slip by.
+    cuts maps a lower-case cut word to its catalog spelling. Those words are
+    taken out of the material phrase, so "Cotton Straight Kurta" is cotton,
+    straight. Raises ValueError on any other shape, so a catalog change cannot
+    slip by.
     """
     parts = [p.strip() for p in title.split(" - ")]
     if len(parts) != 3:
         raise ValueError(f"unexpected bare title: {title!r}")
     head, color, tail = parts
-    *material, garment = head.split()
+    *words, garment = head.split()
     if garment not in _GARMENTS:
         raise ValueError(f"unknown garment in title: {title!r}")
+    found = [w for w in words if w.lower() in cuts]
+    if len(found) > 1:
+        raise ValueError(f"more than one cut word in title: {title!r}")
+    material = [w for w in words if w not in found]
     facts: dict[str, Any] = {"category": _GARMENTS[garment], "color": color}
+    if found:
+        facts["cut"] = cuts[found[0].lower()]
     if material:
         facts["material"] = " ".join(material).lower()
     waist = re.fullmatch(r"W(\d+)", tail)
@@ -48,22 +61,25 @@ def _parse_bare_title(title: str) -> dict[str, Any]:
 def load_rows(path: str) -> list[dict]:
     """Flatten catalog.json into one row per variant.
 
-    Each row has pid, sku, price, mrp, stock, category, bare (True when the
+    Each row has pid, sku, price, stock, category, bare (True when the
     product has no option_types) and fields (the known facts for that row).
+    The cut vocabulary for bare titles is read from the structured products.
     """
     with open(path, encoding="utf-8") as fh:
         products = json.load(fh)
+    cuts = {p["attributes"]["cut"].lower(): p["attributes"]["cut"]
+            for p in products if p["option_types"] and "cut" in p["attributes"]}
     rows: list[Row] = []
     for p in products:
         bare = not p["option_types"]
         for v in p["variants"]:
             if bare:
-                fields = _parse_bare_title(p["title"])
+                fields = _parse_bare_title(p["title"], cuts)
             else:
                 fields = {**p["attributes"], **v["options"], "category": p["category_path"][-1]}
             fields["price"] = v["price"]
             rows.append({"pid": p["product_id"], "sku": v["sku"], "price": v["price"],
-                         "mrp": v["mrp"], "stock": v["stock"], "category": fields["category"],
+                         "stock": v["stock"], "category": fields["category"],
                          "bare": bare, "fields": fields})
     return rows
 
@@ -101,22 +117,33 @@ def _check(applies: dict[str, set[str]], row: Row, c: dict, inclusive: bool = Fa
 
 
 def _constraints_for(row: Row, gold: Gold) -> list[dict]:
-    """Gold constraints plus the not_flashy rule, which only bites on dresses."""
+    """Gold constraints plus the not_flashy rule, which only bites on dresses.
+
+    The rule's constraint carries implicit=True so callers can tell it apart
+    from what the shopper actually asked for.
+    """
     cons = list(gold.get("constraints", []))
     if gold.get("not_flashy") and row["category"] == "Dresses":
-        cons.append({"field": "embellishment", "op": "not_in", "values": _FLASHY})
+        cons.append({"field": "embellishment", "op": "not_in", "values": _FLASHY,
+                     "implicit": True})
     return cons
 
 
-def _offers(rows: list[Row], gold: Gold, applies: dict, inclusive: bool) -> tuple[list[Row], Any]:
-    """Return the passing in-stock rows and the not_expensive cutoff (or None)."""
-    passing = [r for r in rows if r["stock"] > 0 and all(
+def _passing(rows: list[Row], gold: Gold, applies: dict, inclusive: bool) -> list[Row]:
+    """Return the in-stock rows that pass every constraint."""
+    return [r for r in rows if r["stock"] > 0 and all(
         _check(applies, r, c, inclusive) == "pass" for c in _constraints_for(r, gold))]
-    cutoff = None
-    if gold.get("price_rel") == "not_expensive" and len(passing) >= 4:
-        cutoff = sorted(r["price"] for r in passing)[math.ceil(len(passing) / 2) - 1]
-        passing = [r for r in passing if r["price"] <= cutoff]
-    return passing, cutoff
+
+
+def _cutoff(gold: Gold, passing: list[Row]) -> int | None:
+    """Return the not_expensive price cutoff (the lower median), or None.
+
+    None means the query is not price-relative or has fewer than four
+    candidates, where "the expensive ones" is not meaningful.
+    """
+    if gold.get("price_rel") != "not_expensive" or len(passing) < 4:
+        return None
+    return sorted(r["price"] for r in passing)[math.ceil(len(passing) / 2) - 1]
 
 
 def solve(rows: list[dict], gold: dict) -> dict:
@@ -124,11 +151,16 @@ def solve(rows: list[dict], gold: dict) -> dict:
 
     Returns offers, inclusive_offers, boundary_cases, unknown_excluded,
     na_fields, cutoff and empty. Strict price ops are honoured for offers and
-    loosened to inclusive only for inclusive_offers.
+    loosened to inclusive only for inclusive_offers. Both sets use the cutoff
+    taken from the strict candidates, so inclusive_offers is always a superset.
     """
     applies = _applicability(rows)
-    strict, cutoff = _offers(rows, gold, applies, inclusive=False)
-    inclusive, _ = _offers(rows, gold, applies, inclusive=True)
+    strict = _passing(rows, gold, applies, inclusive=False)
+    inclusive = _passing(rows, gold, applies, inclusive=True)
+    cutoff = _cutoff(gold, strict)
+    if cutoff is not None:
+        strict = [r for r in strict if r["price"] <= cutoff]
+        inclusive = [r for r in inclusive if r["price"] <= cutoff]
     offers = {(r["pid"], r["sku"]) for r in strict}
     inclusive_offers = {(r["pid"], r["sku"]) for r in inclusive}
 
@@ -138,12 +170,12 @@ def solve(rows: list[dict], gold: dict) -> dict:
     for r in rows:
         if r["stock"] <= 0:
             continue
-        states = [(c["field"], _check(applies, r, c)) for c in _constraints_for(r, gold)]
-        bad = [(f, s) for f, s in states if s != "pass"]
+        states = [(c, _check(applies, r, c)) for c in _constraints_for(r, gold)]
+        bad = [(c["field"], s) for c, s in states if s != "pass"]
         if len(bad) == 1 and bad[0][1] == "unknown":
             unknown_pids[bad[0][0]].add(r["pid"])
         if all(_check(applies, r, c) == "pass" for c in cat_cons):
-            na_fields |= {f for f, s in states[: len(gold.get("constraints", []))] if s == "na"}
+            na_fields |= {c["field"] for c, s in states if s == "na" and not c.get("implicit")}
     return {
         "offers": offers,
         "inclusive_offers": inclusive_offers,
@@ -157,19 +189,48 @@ def solve(rows: list[dict], gold: dict) -> dict:
 
 def is_valid_alternative(rows: list[dict], gold: dict, pid: str, sku: str,
                          relaxed_field: str) -> bool:
-    """True if this row is in stock, fails only relaxed_field, and passes the rest.
+    """True if this row is a legitimate alternative when relaxed_field is loosened.
 
-    price_rel is ignored: its cutoff depends on the constraint set, and an
-    alternative is not drawn from that set.
+    The row must be in stock, fail only the relaxed constraint(s) and pass the
+    rest. Category, size, waist and inseam are never relaxed, and neither is a
+    field that carries a not_in / not_contains exclusion. For price, pass
+    "price_max" (or "price" for the same thing) when the row broke the upper
+    bound, in which case it must also cost at most 1.25 times that bound, or
+    "price_min" when it broke the lower bound. price_rel is ignored: its cutoff
+    depends on the constraint set, and an alternative is not drawn from that set.
     """
-    applies = _applicability(rows)
+    if relaxed_field == "price":
+        relaxed_field = "price_max"
+    if relaxed_field in _NEVER_RELAXED:
+        return False
+    is_price = relaxed_field in _PRICE_SIDES
+    field = "price" if is_price else relaxed_field
     matches = [r for r in rows if r["pid"] == pid and r["sku"] == sku]
     if len(matches) != 1 or matches[0]["stock"] <= 0:
         return False
     row = matches[0]
-    states: dict[str, list[str]] = defaultdict(list)
-    for c in _constraints_for(row, gold):
-        states[c["field"]].append(_check(applies, row, c))
-    failed = {f for f, s in states.items() if "fail" in s}
-    others_pass = all(set(s) == {"pass"} for f, s in states.items() if f != relaxed_field)
-    return failed == {relaxed_field} and others_pass
+    applies = _applicability(rows)
+    cons = _constraints_for(row, gold)
+    if any(c["field"] == field and c["op"] in _EXCLUSIONS for c in cons):
+        return False
+
+    def is_relaxed(c: dict) -> bool:
+        """Whether this constraint is the one being loosened."""
+        return c["field"] == field and (not is_price or c["op"] in _PRICE_SIDES[relaxed_field])
+
+    broke_relaxed = False
+    for c in cons:
+        state = _check(applies, row, c)
+        if not is_relaxed(c):
+            if state != "pass":
+                return False
+        elif state == "fail":
+            broke_relaxed = True
+        elif state != "pass":
+            return False
+    if not broke_relaxed:
+        return False
+    if relaxed_field == "price_max":
+        bounds = [c["values"][0] for c in cons if is_relaxed(c)]
+        return row["price"] * 4 <= min(bounds) * 5
+    return True

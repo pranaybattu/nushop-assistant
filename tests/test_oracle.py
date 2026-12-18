@@ -100,3 +100,35 @@ def test_formal_shirt_under_1000_has_two_boundary_cases(rows):
     result = solve(rows, gold(SHIRT, c("occasion", "in", "formal"), c("price", "lt", 1000)))
     assert result["boundary_cases"] == 2
     assert result["inclusive_offers"] > result["offers"]
+
+
+def test_size_is_never_a_valid_relaxation(rows):
+    """A navy L shirt query never gets an alternative in another size."""
+    assert not is_valid_alternative(rows, NAVY_L_UNDER_1500, "P-04129", "NE-SH-NAV-L-731", "size")
+
+
+def test_price_alternative_respects_the_125_percent_ceiling(rows):
+    """Trousers under 1000: P-02004 at 1299 is over the 1250 ceiling, so it is no alternative."""
+    query = gold(TROUSERS, c("price", "lt", 1000))
+    assert not is_valid_alternative(rows, query, "P-02004", "NE-TR-BEI-32-32", "price_max")
+
+
+def test_price_alternative_knows_which_side_of_a_range_broke(rows):
+    """For dresses 2000-3000, a 1200 dress broke the minimum and a 4700 dress is past 1.25x."""
+    query = gold(DRESS, c("price", "ge", 2000), c("price", "le", 3000))
+    cheap = ("P-04237", "LC-DR-RUS-S-157")
+    dear = ("P-04242", "GEN-7373")
+    near = ("P-04248", "GEN-9704")
+    assert not is_valid_alternative(rows, query, *cheap, "price_max")
+    assert is_valid_alternative(rows, query, *cheap, "price_min")
+    assert not is_valid_alternative(rows, query, *dear, "price_max")
+    assert not is_valid_alternative(rows, query, *dear, "price_min")
+    assert is_valid_alternative(rows, query, *near, "price_max")
+
+
+def test_navy_l_at_1600_is_still_a_price_alternative(rows):
+    """The price_max spelling and the legacy "price" spelling both accept P-04129 at 1600."""
+    navy = ("P-04129", "NE-SH-NAV-L-731")
+    for field in ("price", "price_max"):
+        assert is_valid_alternative(rows, NAVY_L_UNDER_1500, *navy, field)
+    assert not is_valid_alternative(rows, NAVY_L_UNDER_1500, *navy, "price_min")

@@ -14,3 +14,5 @@
 {"id": "help-14", "message": "do you ship to Nepal", "route": "help", "constraints": [], "price_rel": null, "not_flashy": false, "expect": {"abstain": true}}
 {"id": "help-15", "message": "the delivery person was rude", "route": "help", "constraints": [], "price_rel": null, "not_flashy": false, "expect": {"abstain": true}}
 {"id": "help-16", "message": "do I pay for return pickup", "route": "help", "constraints": [], "price_rel": null, "not_flashy": false, "expect": {"abstain": true}}
+{"id": "help-17", "message": "can I exchange for a different colour", "route": "help", "constraints": [], "price_rel": null, "not_flashy": false, "expect": {"abstain": true}}
+{"id": "help-18", "message": "when will I get my refund", "route": "help", "constraints": [], "price_rel": null, "not_flashy": false, "expect": {"article_id": "HC-003", "section_id": "when-the-money-reaches-you"}}
