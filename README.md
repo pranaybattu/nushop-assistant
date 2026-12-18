@@ -18,9 +18,9 @@ That creates `.venv`, installs pinned dependencies and seeds the snapshot from `
 .venv/bin/python -m nushop --no-llm ask "navy shirt in L under 1500"
 ```
 
-That is the evaluated, reproducible offline path — no API key, same input, same output. Try `"how long do I have to return something"` for a cited help answer. Drop `--no-llm` only when you have configured a provider key (below) and want the model-assisted parser; its results are measured separately from the offline eval numbers. `make understand` prints the checked interpretation of each line in the bundled query file. The dataset policy host did not resolve from the build environment; cited answers also link to the exact section in the bundled GitHub copy (repo access required). The assistant does not retain earlier turns and asks you to shorten messages over 500 characters rather than risk dropping a constraint.
+That is the evaluated offline path — no API key, same input, same output. Try `"how long do I have to return something"` for a cited help answer. `make understand` prints the checked interpretation of each bundled query. No earlier turns are retained; messages over 500 characters are asked to be shortened rather than risk dropping a constraint.
 
-To use a model, copy `.env.example` to `.env` and set your own `LLM_API_KEY`, `LLM_BASE_URL` and `LLM_MODEL`. Keep `.env` out of Git. A provider failure falls back to local rules. Only enable live mode if you are comfortable sending the question to that provider; order tracking stays local and is handed to support.
+For the model-assisted parser, copy `.env.example` to `.env`, set `LLM_API_KEY`, `LLM_BASE_URL` and `LLM_MODEL`, and drop `--no-llm`. Provider failure falls back to local rules; live results are measured separately. Only enable it if you are comfortable sending the question to that provider.
 
 ## Run the eval
 
@@ -34,7 +34,7 @@ The default eval is offline. It parses the **visible reply**, checks variant fac
 - **67/68** routes and **25/26** help cases were correct. The miss, “is it 14 days?”, lacks a subject; the offline assistant does not assume it is about returns.
 - **275/932** eligible variants shown (29.5% catalog recall). This includes intentional limits on the number of products and variants per response. No query with an eligible exact match came back empty in this run (**0/32**).
 
-The runner reports missing/incorrect policy selections, abstentions, and false-empty results separately from wrong facts and constraint violations. These are fixture results, not a production accuracy guarantee. Run `make check` for lint, regressions and the offline eval, or `.venv/bin/python -m eval.run --live` with a provider key for a separate model-mode run. A degraded model eval exits nonzero; it is not scored as a clean model run.
+Abstentions, false-empties and wrong facts are reported separately — different mistakes cost different amounts. Fixture results, not a production guarantee. `make check` runs lint, tests and the offline eval; `.venv/bin/python -m eval.run --live` measures model mode separately.
 
 ## Docker (optional)
 
@@ -46,4 +46,4 @@ The image seeds the same bundled data at build time. Run the eval with `docker r
 
 ## Design and operations
 
-[DECISIONS.md](DECISIONS.md) explains the trade-offs. The [architecture RFC](docs/RFC-0001-shopping-assistant.md) includes the diagram and design alternatives; it is a design record, not the runbook. For production: alert on incorrect facts and constraint violations, and track false-empty rate, help abstentions, provider fallback, p95 latency and token use. A CLI trace records request metadata, not raw text, in `logs/trace.jsonl`.
+[DECISIONS.md](DECISIONS.md) explains the trade-offs; the [architecture RFC](docs/RFC-0001-shopping-assistant.md) has the diagram and alternatives. Alert on incorrect facts and constraint violations; track false-empties, abstentions, fallback, p95 latency and token use. Traces record metadata, not raw text, in `logs/trace.jsonl`.
