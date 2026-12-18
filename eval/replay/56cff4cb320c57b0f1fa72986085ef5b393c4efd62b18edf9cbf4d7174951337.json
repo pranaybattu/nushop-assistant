@@ -1,0 +1,28 @@
+{
+  "model": "gemini-3.5-flash-lite",
+  "parsed": {
+    "route": "product",
+    "mentions": [
+      {
+        "kind": "color",
+        "raw": "red",
+        "span": "red",
+        "negated": false,
+        "field": null,
+        "bound": null
+      },
+      {
+        "kind": "category",
+        "raw": "dress",
+        "span": "dress",
+        "negated": false,
+        "field": null,
+        "bound": null
+      }
+    ],
+    "help": null
+  },
+  "raw": "{\"route\": \"product\", \"mentions\": [{\"kind\": \"color\", \"raw\": \"red\", \"span\": \"red\", \"negated\": false, \"field\": null, \"bound\": null}, {\"kind\": \"category\", \"raw\": \"dress\", \"span\": \"dress\", \"negated\": false, \"field\": null, \"bound\": null}], \"help\": null}",
+  "tokens_in": 3554,
+  "tokens_out": 83
+}

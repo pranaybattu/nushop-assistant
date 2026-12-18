@@ -1,0 +1,44 @@
+{
+  "model": "gemini-3.5-flash-lite",
+  "parsed": {
+    "route": "product",
+    "mentions": [
+      {
+        "kind": "color",
+        "raw": "navy",
+        "span": "navy",
+        "negated": false,
+        "field": null,
+        "bound": null
+      },
+      {
+        "kind": "category",
+        "raw": "shirt",
+        "span": "shirt",
+        "negated": false,
+        "field": null,
+        "bound": null
+      },
+      {
+        "kind": "size",
+        "raw": "L",
+        "span": "L",
+        "negated": false,
+        "field": null,
+        "bound": null
+      },
+      {
+        "kind": "price",
+        "raw": "1500",
+        "span": "under 1500",
+        "negated": false,
+        "field": null,
+        "bound": "max"
+      }
+    ],
+    "help": null
+  },
+  "raw": "{\"route\": \"product\", \"mentions\": [{\"kind\": \"color\", \"raw\": \"navy\", \"span\": \"navy\", \"negated\": false, \"field\": null, \"bound\": null}, {\"kind\": \"category\", \"raw\": \"shirt\", \"span\": \"shirt\", \"negated\": false, \"field\": null, \"bound\": null}, {\"kind\": \"size\", \"raw\": \"L\", \"span\": \"L\", \"negated\": false, \"field\": null, \"bound\": null}, {\"kind\": \"price\", \"raw\": \"1500\", \"span\": \"under 1500\", \"negated\": false, \"field\": null, \"bound\": \"max\"}], \"help\": null}",
+  "tokens_in": 3562,
+  "tokens_out": 161
+}

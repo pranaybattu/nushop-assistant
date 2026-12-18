@@ -1,0 +1,36 @@
+{
+  "model": "gemini-3.5-flash-lite",
+  "parsed": {
+    "route": "product",
+    "mentions": [
+      {
+        "kind": "color",
+        "raw": "white",
+        "span": "white",
+        "negated": false,
+        "field": null,
+        "bound": null
+      },
+      {
+        "kind": "category",
+        "raw": "shirt",
+        "span": "shirt",
+        "negated": false,
+        "field": null,
+        "bound": null
+      },
+      {
+        "kind": "price_rel",
+        "raw": "not_expensive",
+        "span": "not the expensive ones",
+        "negated": false,
+        "field": null,
+        "bound": null
+      }
+    ],
+    "help": null
+  },
+  "raw": "{\"route\": \"product\", \"mentions\": [{\"kind\": \"color\", \"raw\": \"white\", \"span\": \"white\", \"negated\": false, \"field\": null, \"bound\": null}, {\"kind\": \"category\", \"raw\": \"shirt\", \"span\": \"shirt\", \"negated\": false, \"field\": null, \"bound\": null}, {\"kind\": \"price_rel\", \"raw\": \"not_expensive\", \"span\": \"not the expensive ones\", \"negated\": false, \"field\": null, \"bound\": null}], \"help\": null}",
+  "tokens_in": 3559,
+  "tokens_out": 124
+}

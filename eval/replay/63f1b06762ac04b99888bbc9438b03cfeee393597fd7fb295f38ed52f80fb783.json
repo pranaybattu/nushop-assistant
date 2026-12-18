@@ -1,0 +1,15 @@
+{
+  "model": "gemini-3.5-flash-lite",
+  "parsed": {
+    "route": "help",
+    "mentions": [],
+    "help": {
+      "article_id": "HC-014",
+      "section_id": "exchanging-for-a-different-size",
+      "support_sentence": "If the size doesn't fit, you can exchange it for another size within 7 days of delivery, as long as the original tags are still attached."
+    }
+  },
+  "raw": "{\"route\": \"help\", \"mentions\": [], \"help\": {\"article_id\": \"HC-014\", \"section_id\": \"exchanging-for-a-different-size\", \"support_sentence\": \"If the size doesn't fit, you can exchange it for another size within 7 days of delivery, as long as the original tags are still attached.\"}}",
+  "tokens_in": 3556,
+  "tokens_out": 82
+}

@@ -1,0 +1,44 @@
+{
+  "model": "gemini-3.5-flash-lite",
+  "parsed": {
+    "route": "product",
+    "mentions": [
+      {
+        "kind": "sort",
+        "raw": "price_asc",
+        "span": "cheapest",
+        "negated": false,
+        "field": null,
+        "bound": null
+      },
+      {
+        "kind": "occasion",
+        "raw": "formal",
+        "span": "formal",
+        "negated": false,
+        "field": null,
+        "bound": null
+      },
+      {
+        "kind": "category",
+        "raw": "trousers",
+        "span": "trousers",
+        "negated": false,
+        "field": null,
+        "bound": null
+      },
+      {
+        "kind": "waist",
+        "raw": "32",
+        "span": "32",
+        "negated": false,
+        "field": null,
+        "bound": null
+      }
+    ],
+    "help": null
+  },
+  "raw": "{\"route\": \"product\", \"mentions\": [{\"kind\": \"sort\", \"raw\": \"price_asc\", \"span\": \"cheapest\", \"negated\": false, \"field\": null, \"bound\": null}, {\"kind\": \"occasion\", \"raw\": \"formal\", \"span\": \"formal\", \"negated\": false, \"field\": null, \"bound\": null}, {\"kind\": \"category\", \"raw\": \"trousers\", \"span\": \"trousers\", \"negated\": false, \"field\": null, \"bound\": null}, {\"kind\": \"waist\", \"raw\": \"32\", \"span\": \"32\", \"negated\": false, \"field\": null, \"bound\": null}], \"help\": null}",
+  "tokens_in": 3560,
+  "tokens_out": 161
+}

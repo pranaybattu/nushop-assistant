@@ -1,0 +1,11 @@
+{
+  "model": "gemini-3.5-flash-lite",
+  "parsed": {
+    "route": "chitchat",
+    "mentions": [],
+    "help": null
+  },
+  "raw": "{\"route\": \"chitchat\", \"mentions\": [], \"help\": null}",
+  "tokens_in": 3553,
+  "tokens_out": 18
+}
