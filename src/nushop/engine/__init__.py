@@ -19,19 +19,23 @@ def run(query: Query, snapshot: Snapshot) -> Result:
     """Find the offers for a product query, or the honest reason there are none.
 
     The funnel counts variants: ``in_stock``, ``after_category``, ``after_constraints``
-    (before any "not expensive" cutoff) and ``recheck_drops``.
+    (before any "not expensive" cutoff) and ``recheck_drops``. When the query asks for
+    "not expensive", ``price_rel_candidates`` is the number of candidates the median
+    was taken over.
     """
     gaps = na_gaps(query, snapshot)
     if gaps:
         _, funnel = funnel_head(query, snapshot)
-        return Result(
-            status="empty_na", gaps=gaps,
-            funnel={**funnel, "after_constraints": 0, "recheck_drops": 0},
-        )
+        funnel |= {"after_constraints": 0, "recheck_drops": 0}
+        if query.price_rel:
+            funnel["price_rel_candidates"] = 0
+        return Result(status="empty_na", gaps=gaps, funnel=funnel)
 
     found = find_candidates(query, snapshot)
     gaps = list(found.gaps)
     funnel = dict(found.funnel)
+    if query.price_rel:
+        funnel["price_rel_candidates"] = len(found.candidates)
     candidates, cutoff, cutoff_gaps = apply_cutoff(query, found.candidates)
     gaps += cutoff_gaps
 

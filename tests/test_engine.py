@@ -7,6 +7,7 @@ checked against data/raw/catalog.json (and cross-checked with eval/oracle.py).
 from __future__ import annotations
 
 import random
+from typing import Any
 
 import pytest
 
@@ -21,7 +22,7 @@ def snap() -> Snapshot:
     return load_snapshot()
 
 
-def query(*constraints: Constraint, **kwargs) -> Query:
+def query(*constraints: Constraint, **kwargs: Any) -> Query:
     """Build a product Query from constraints, the way the ledger will."""
     return Query(route="product", constraints=list(constraints), **kwargs)
 
@@ -42,12 +43,12 @@ def totals(result: Result) -> tuple[int, int]:
     return sum(len(c.variants) + c.more for c in result.cards), len(result.cards)
 
 
-def gap_details(result: Result, kind: str) -> list[dict]:
+def gap_details(result: Result, kind: str) -> list[dict[str, Any]]:
     """The detail dicts of every gap of one kind."""
     return [g.detail for g in result.gaps if g.kind == kind]
 
 
-def test_a_navy_shirt_in_l_under_1500(snap):
+def test_a_navy_shirt_in_l_under_1500(snap: Snapshot) -> None:
     """No navy L shirt is under 1500; a price and a colour alternative are offered."""
     navy = Constraint("color", "in", ("Navy",), "navy")
     price = Constraint("price", "lt", (1500,), "under 1500")
@@ -72,7 +73,7 @@ def test_a_navy_shirt_in_l_under_1500(snap):
     assert all(v.stock > 0 for a in result.alternatives for v in a.card.variants)
 
 
-def test_b_kurta_but_not_embroidered(snap):
+def test_b_kurta_but_not_embroidered(snap: Snapshot) -> None:
     """Unknown work type is excluded and counted; embroidered kurtas are out."""
     result = run(query(cat("Kurtas"), Constraint("work", "not_in", ("embroidered",), "x")), snap)
     assert result.status == "results"
@@ -90,7 +91,7 @@ def test_b_kurta_but_not_embroidered(snap):
     assert len(embroidered) == 8 and not embroidered & set(work)
 
 
-def test_c_cheapest_formal_trousers_in_32(snap):
+def test_c_cheapest_formal_trousers_in_32(snap: Snapshot) -> None:
     """Six formal W32 variants; the cheapest first; one bare product has unknown occasion."""
     result = run(query(
         cat("Trousers"),
@@ -107,7 +108,7 @@ def test_c_cheapest_formal_trousers_in_32(snap):
     assert gap_details(result, "unknown_excluded") == [{"field": "occasion", "products": 1}]
 
 
-def test_d_wedding_not_flashy(snap):
+def test_d_wedding_not_flashy(snap: Snapshot) -> None:
     """Only dresses are wedding; sequin and beaded are hidden, embroidered goes last."""
     result = run(query(Constraint("occasion", "in", ("wedding",), "wedding"),
                        style=["not_flashy"]), snap)
@@ -128,7 +129,7 @@ def test_d_wedding_not_flashy(snap):
     assert gap_details(result, "unknown_excluded") == [{"field": "occasion", "products": 36}]
 
 
-def test_e_trousers_under_1000(snap):
+def test_e_trousers_under_1000(snap: Snapshot) -> None:
     """Nothing is within the ceiling, so there is no alternative and a boundary gap."""
     result = run(query(cat("Trousers"), Constraint("price", "lt", (1000,), "under 1000")), snap)
     cheapest = min((r for r in snap.in_stock() if r.category == "Trousers"), key=lambda r: r.price)
@@ -141,7 +142,20 @@ def test_e_trousers_under_1000(snap):
     assert {r.price for r in snap.rows if r.pid == "P-04152"} == {1350}
 
 
-def test_kurta_not_over_1500_includes_the_edge(snap):
+def test_teal_xs_kurta_under_300_has_no_budget_gap(snap: Snapshot) -> None:
+    """No teal XS kurta is in stock at any price, so the budget is not blamed."""
+    result = run(query(cat("Kurtas"),
+                       Constraint("color", "in", ("Teal",), "teal"),
+                       Constraint("size", "in", ("XS",), "XS"),
+                       Constraint("price", "lt", (300,), "under 300")), snap)
+    teal_xs = [r for r in snap.in_stock() if r.category == "Kurtas"
+               and r.get("color").value == "Teal" and r.get("size").value == "XS"]
+    assert teal_xs == []
+    assert result.status == "empty" and result.alternatives == []
+    assert result.gaps == []
+
+
+def test_kurta_not_over_1500_includes_the_edge(snap: Snapshot) -> None:
     """'Not over' is le: kurtas at exactly 1500 are included."""
     result = run(query(cat("Kurtas"), Constraint("price", "le", (1500,), "not over 1500")), snap)
     assert totals(result) == (60, 21)
@@ -152,7 +166,7 @@ def test_kurta_not_over_1500_includes_the_edge(snap):
     assert all(v.price <= 1500 for v in shown)
 
 
-def test_dress_between_2000_and_3000(snap):
+def test_dress_between_2000_and_3000(snap: Snapshot) -> None:
     """Both ends are inclusive: four dresses at exactly 3000 are in."""
     result = run(query(cat("Dresses"),
                        Constraint("price", "ge", (2000,), "2000 and 3000"),
@@ -166,7 +180,7 @@ def test_dress_between_2000_and_3000(snap):
     assert (v.get("color").value, v.get("size").value, v.bare) == ("Ivory", "M", True)
 
 
-def test_kurta_but_not_maroon(snap):
+def test_kurta_but_not_maroon(snap: Snapshot) -> None:
     """Maroon is excluded, not included: 18 maroon variants drop out."""
     result = run(query(cat("Kurtas"), Constraint("color", "not_in", ("Maroon",), "not maroon")),
                  snap)
@@ -178,7 +192,7 @@ def test_kurta_but_not_maroon(snap):
     assert result.cards[0].pid == "P-04185"
 
 
-def test_red_dress_offers_rust(snap):
+def test_red_dress_offers_rust(snap: Snapshot) -> None:
     """'Red' is matched to nothing; the cheapest in-stock Rust dress is the colour alternative."""
     red = Constraint("color", "in", (), "red")
     result = run(query(cat("Dresses"), red,
@@ -195,7 +209,7 @@ def test_red_dress_offers_rust(snap):
     assert alt.card.variants[0].get("color").value == "Rust"
 
 
-def test_trousers_size_l_is_not_applicable(snap):
+def test_trousers_size_l_is_not_applicable(snap: Snapshot) -> None:
     """Trousers have waist sizes, so a size constraint gives an honest empty with the reason."""
     result = run(query(cat("Trousers"), Constraint("size", "in", ("L",), "L")), snap)
     assert result.status == "empty_na" and result.cards == []
@@ -207,7 +221,7 @@ def test_trousers_size_l_is_not_applicable(snap):
     assert result.funnel["after_category"] == 115
 
 
-def test_white_shirt_in_s_not_the_expensive_ones(snap):
+def test_white_shirt_in_s_not_the_expensive_ones(snap: Snapshot) -> None:
     """The lower median of eight candidates is a record price, 900."""
     result = run(query(cat("Shirts"),
                        Constraint("color", "in", ("White",), "white"),
@@ -222,6 +236,7 @@ def test_white_shirt_in_s_not_the_expensive_ones(snap):
     assert [(c.pid, c.variants[0].price) for c in result.cards] == [
         ("P-04101", 650), ("P-04125", 650), ("P-04137", 700), ("P-04104", 900)]
     assert result.gaps == []
+    assert result.funnel["price_rel_candidates"] == 8
     assert "P-04131" not in {c.pid for c in result.cards}
 
 
@@ -261,7 +276,7 @@ def _random_query(rng: random.Random, snap: Snapshot) -> Query:
     return query(*cons)
 
 
-def test_random_queries_obey_the_oracle(snap):
+def test_random_queries_obey_the_oracle(snap: Snapshot) -> None:
     """For 200 random queries every offer passes everything and every alternative misses one."""
     rng = random.Random(7)
     seen = {"results": 0, "empty_relaxed": 0, "empty": 0, "empty_na": 0}

@@ -8,6 +8,7 @@ a result but never show a wrong one. The caller counts the drops; it should alwa
 from __future__ import annotations
 
 from nushop.engine.filter import check, constraints_for
+from nushop.engine.relax import is_relaxable, price_in_reach
 from nushop.types import Alternative, Query, Variant
 
 
@@ -32,13 +33,15 @@ def recheck_alternatives(
 ) -> tuple[list[Alternative], int]:
     """Keep alternatives that pass the query minus the relaxed constraint and fail that one.
 
-    Returns the survivors and the number dropped.
+    The relaxed constraint must be one we are allowed to loosen, and a relaxed price must
+    be within reach of the bound. Returns the survivors and the number dropped.
     """
     kept: list[Alternative] = []
     for alt in alternatives:
-        ok = all(
+        ok = is_relaxable(alt.relaxed) and all(
             v.stock > 0
             and check(v, alt.relaxed) == "fail"
+            and price_in_reach(alt.relaxed, v.price)
             and all(check(v, c) == "pass" for c in constraints_for(query, v) if c != alt.relaxed)
             for v in alt.card.variants
         )

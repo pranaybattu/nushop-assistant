@@ -8,7 +8,9 @@ field are counted per field so the shopper can be told what was left out.
 
 from __future__ import annotations
 
+import operator
 from collections import defaultdict
+from collections.abc import Callable
 from typing import Any, Literal, NamedTuple
 
 from nushop.policy import NOT_FLASHY
@@ -18,6 +20,11 @@ State = Literal["pass", "fail", "unknown", "na"]
 
 # Fields that are never "na" for a category, so the applicability check skips them.
 _NOT_REGISTRY_FIELDS = ("category", "price")
+
+
+_COMPARISONS: dict[str, Callable[[Any, Any], bool]] = {
+    "lt": operator.lt, "le": operator.le, "gt": operator.gt, "ge": operator.ge,
+}
 
 
 class Found(NamedTuple):
@@ -30,10 +37,8 @@ class Found(NamedTuple):
 
 def _holds(op: str, value: Any, wanted: tuple[Any, ...]) -> bool:
     """Apply one operator to a known value. An empty ``wanted`` matches nothing for include ops."""
-    if op in ("lt", "le", "gt", "ge"):
-        bound = wanted[0]
-        return {"lt": value < bound, "le": value <= bound,
-                "gt": value > bound, "ge": value >= bound}[op]
+    if op in _COMPARISONS:
+        return _COMPARISONS[op](value, wanted[0])
     # Text and numbers compare as lowercase strings, so 32 matches "32" and "Navy" matches "navy".
     text = str(value).lower()
     targets = [str(w).lower() for w in wanted]
