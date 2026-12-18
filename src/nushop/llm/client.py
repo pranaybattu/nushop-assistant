@@ -191,6 +191,7 @@ class LLMClient:
         self.rpm = rpm
         self.enabled = enabled
         self.mode = mode
+        self.write_cache = True
         self.cache = cache or ReplayCache()
         self.host = urlparse(base_url).hostname or ""
         self._transport = transport
@@ -244,11 +245,12 @@ class LLMClient:
             raise self._unavailable(_circuit_error, "circuit open; skipping the network")
 
         reply = self._call_with_retry(system, user)
-        try:
-            self.cache.put(key, reply)
-        except OSError:
-            # A failed cache write must not throw away a good reply.
-            pass
+        if self.write_cache:
+            try:
+                self.cache.put(key, reply)
+            except OSError:
+                # A failed cache write must not throw away a good reply.
+                pass
         return reply
 
     def _from_cache(self, entry: dict[str, Any]) -> LLMReply:
@@ -299,6 +301,7 @@ class LLMClient:
                 {"role": "user", "content": user},
             ],
             "temperature": 0,
+            "max_tokens": 600,
             "response_format": {"type": "json_object"},
         }
         headers = {"Authorization": f"Bearer {self.api_key}"}

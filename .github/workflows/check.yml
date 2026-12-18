@@ -1,0 +1,20 @@
+name: Submission checks
+on: [pull_request, push]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: make setup && make check
+      - run: |
+          docker build -t nushop-assistant .
+          docker run --rm --network none nushop-assistant
+          docker run --rm --network none nushop-assistant python -m eval.run --quiet

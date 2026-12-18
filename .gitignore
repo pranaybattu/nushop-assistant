@@ -6,3 +6,6 @@ logs/
 data/build/
 .pytest_cache/
 .ruff_cache/
+
+# Local model recordings must be reviewed before sharing.
+eval/replay/*.json
