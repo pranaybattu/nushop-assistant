@@ -124,7 +124,7 @@ never break.
 ### 7.1 Components
 
 ```mermaid
-flowchart LR
+flowchart TB
     subgraph Offline["Build (offline, cached by hash)"]
         CAT[catalog.json<br/>raw, never edited] --> CLEAN[Title parser<br/>field registry<br/>invariants]
         HELP[help_centre/*.md] --> HIDX[Help index<br/>current articles only]
