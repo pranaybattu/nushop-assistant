@@ -420,6 +420,19 @@ def _source_line(unit: HelpUnit) -> str:
     return "Source: " + " · ".join(parts)
 
 
+def _bundled_source(unit: HelpUnit) -> str | None:
+    """Link to the checked-in copy for reviewers, even when the fixture host is down."""
+    filename = unit.source_filename
+    if not filename or not re.fullmatch(r"HC-[0-9]+_[a-z0-9-]+\.md", filename):
+        return None
+    base = (
+        "https://github.com/pranaybattu/nushop-assistant/blob/"
+        "cd0b04cd7ba78a5947f635c4b10c619dfd08c918/data/raw/help_centre/"
+    )
+    _, separator, section = unit.unit_id.partition("#")
+    return f"{base}{unit.source_filename}{separator}{section}"
+
+
 def render_help(
     outcome: HelpOutcome, config: Config, raw_dir: str | Path = "data/raw"
 ) -> tuple[str, list[Claim]]:
@@ -437,6 +450,10 @@ def render_help(
         if outcome.personal_note:
             lines.append(UNSEEN_ORDER)
         claims = help_claims(unit, outcome.support)
+        bundled = _bundled_source(unit) if Path(raw_dir) == Path("data/raw") else None
+        if bundled:
+            lines.append(f"Bundled policy (repo access required): {bundled}")
+            claims.append(Claim("meta", bundled, f"{unit.unit_id}.bundled_source"))
         mode = None
     else:
         contact = _contact_unit(str(raw_dir))
