@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import pickle
+import sys
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
@@ -28,13 +29,20 @@ from nushop.build.title_parse import parse_title
 from nushop.types import FieldValue, Snapshot, Source, Variant
 
 BUILD_DIR = Path(__file__).resolve().parent
+TYPES_PATH = BUILD_DIR.parent / "types.py"
 
 
 def _input_hash(raw_dir: Path) -> str:
-    """Hash the raw files, the build sources and anchors.yaml into one cache key."""
+    """Hash the raw files, build sources, types.py and anchors.yaml into one cache key.
+
+    types.py is included because a changed Variant or FieldValue layout would make an
+    old pickle load with the wrong shape.
+    """
     digest = hashlib.sha256()
     named = [(p.relative_to(raw_dir).as_posix(), p) for p in sorted(raw_dir.rglob("*"))]
-    named += [(p.name, p) for p in sorted(BUILD_DIR.glob("*.py")) + [ANCHORS_PATH]]
+    named += [
+        (p.name, p) for p in sorted(BUILD_DIR.glob("*.py")) + [TYPES_PATH, ANCHORS_PATH]
+    ]
     for name, path in named:
         if path.is_file():
             digest.update(name.encode() + b"\0" + path.read_bytes() + b"\0")
@@ -80,7 +88,9 @@ def build_snapshot(raw_dir: str | Path) -> Snapshot:
         path = p["category_path"]
         is_bare = not p["option_types"] and not p["attributes"]
         source: Source = "title" if is_bare else "structured"
-        options: dict[str, Any] = {}  # only bare rows share one set of options per product
+        # Bare products have no per-variant options, so every variant of one gets the
+        # options parsed from its title. Structured products read them off each variant.
+        options: dict[str, Any] = {}
         if is_bare:
             parsed = parse_title(p["title"], colors, materials)
             category = parsed.category
@@ -136,10 +146,13 @@ def load_snapshot(raw_dir: str | Path = "data/raw", force: bool = False) -> Snap
 
     snapshot: Snapshot | None = None
     if cache.exists() and not force:
-        with cache.open("rb") as f:
-            cached = pickle.load(f)
-        if cached.hash == key:
-            snapshot = cached
+        try:
+            with cache.open("rb") as f:
+                cached = pickle.load(f)
+            if cached.hash == key:
+                snapshot = cached
+        except Exception as exc:  # any unreadable cache just means rebuild
+            print(f"snapshot cache unreadable ({type(exc).__name__}), rebuilding", file=sys.stderr)
     if snapshot is None:
         snapshot = build_snapshot(raw_dir)
         cache.parent.mkdir(parents=True, exist_ok=True)

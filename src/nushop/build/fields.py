@@ -50,7 +50,7 @@ def build_applicable(products: list[dict[str, Any]]) -> dict[str, dict[str, str 
                     f"trousers come in waist sizes ({min(waists)}–{max(waists)}), not S–XXL"
                 )
             else:
-                applicable[category][name] = f"{category.lower()} don't have a {name} field"
+                applicable[category][name] = f"{category.lower()} don't list {name}"
     return applicable
 
 
