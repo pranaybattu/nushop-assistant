@@ -27,10 +27,16 @@ DEFAULT_MODEL = "gemini-3.5-flash-lite"
 DEFAULT_TIMEOUT_S = 8.0
 DEFAULT_RPM = 10
 MAX_RETRY_AFTER_S = 8.0
+# Wall-clock cap for one complete_json call, counted after pacing. A retry that
+# could not finish inside it is skipped, so a message never stalls the chat.
+TOTAL_BUDGET_S = 18.0
 _MAX_DETAIL = 200
+_OFF_VALUES = ("off", "0", "false", "no")
 
 # Set once the provider says our key or credit is no good. Every later call
-# in this process then skips the network and raises the same error.
+# in this process then skips the network and raises the same error. The circuit
+# is process-wide, not per client or per key: a second client holding a good key
+# stays blocked until reset_circuit() is called.
 _circuit_error: str | None = None
 _last_call_at: float | None = None
 
@@ -122,11 +128,41 @@ def _is_quota(status_text: str) -> bool:
 
 
 def _retry_after(resp: httpx.Response) -> float | None:
-    """Read Retry-After as seconds. Dates and junk return None, which we treat as 'too long'."""
+    """Read how long the provider wants us to wait, in seconds.
+
+    The Retry-After header wins. Gemini sends no header and puts a ``"3s"`` style
+    ``retryDelay`` in the error details instead. Dates and junk return None, which
+    we treat as 'too long'.
+    """
     try:
         return float(resp.headers["retry-after"])
     except (KeyError, ValueError):
-        return None
+        pass
+    try:
+        for item in resp.json()["error"]["details"]:
+            delay = item.get("retryDelay")
+            if isinstance(delay, str) and delay.endswith("s"):
+                return float(delay[:-1])
+    except (ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return None
+
+
+def _as_int(value: Any) -> int:
+    """Turn a usage figure into an int, using 0 when the provider sent something odd."""
+    try:
+        return int(value or 0)
+    except (ValueError, TypeError):
+        return 0
+
+
+def _strip_fence(text: str) -> str:
+    """Remove a leading and trailing Markdown code fence, which Gemini sometimes adds."""
+    text = text.strip()
+    if text.startswith("```"):
+        text = text.split("\n", 1)[1] if "\n" in text else ""
+        text = text.removesuffix("```")
+    return text.strip()
 
 
 class LLMClient:
@@ -163,7 +199,8 @@ class LLMClient:
     def from_env(cls) -> LLMClient:
         """Build a client from LLM_* variables, reading the repo's ``.env`` for gaps.
 
-        Variables already set in the real environment win over the file.
+        Variables already set in the real environment win over the file, even an
+        empty LLM_API_KEY, so a blank export is a deliberate way to switch the key off.
         """
         env = {**_load_dotenv(REPO_ROOT / ".env"), **os.environ}
         return cls(
@@ -172,7 +209,7 @@ class LLMClient:
             env.get("LLM_MODEL") or DEFAULT_MODEL,
             timeout_s=float(env.get("LLM_TIMEOUT_S") or DEFAULT_TIMEOUT_S),
             rpm=float(env.get("LLM_RPM") or DEFAULT_RPM),
-            enabled=env.get("NUSHOP_LLM", "on").strip().lower() != "off",
+            enabled=env.get("NUSHOP_LLM", "on").strip().lower() not in _OFF_VALUES,
             mode=env.get("NUSHOP_LLM_MODE") or "auto",
         )
 
@@ -182,6 +219,9 @@ class LLMClient:
         """Ask the model for a JSON object and return it parsed.
 
         ``schema_hint`` is appended to the system prompt, so it is part of the cache key.
+        The key is model + system + user and nothing else. There is no separate prompt
+        version, so a prompt change only misses the cache if the version string sits
+        inside the system prompt text. The base URL is not in the key either.
         Raises LLMUnavailable when there is no usable reply.
         """
         if not self.enabled:
@@ -204,7 +244,11 @@ class LLMClient:
             raise self._unavailable(_circuit_error, "circuit open; skipping the network")
 
         reply = self._call_with_retry(system, user)
-        self.cache.put(key, reply)
+        try:
+            self.cache.put(key, reply)
+        except OSError:
+            # A failed cache write must not throw away a good reply.
+            pass
         return reply
 
     def _from_cache(self, entry: dict[str, Any]) -> LLMReply:
@@ -222,14 +266,20 @@ class LLMClient:
         )
 
     def _call_with_retry(self, system: str, user: str) -> LLMReply:
-        """Try once, and once more if the failure was a timeout, 5xx, bad JSON or short 429."""
+        """Try once, and once more if the failure was a timeout, 5xx, bad JSON or short 429.
+
+        The retry is skipped when its wait plus a full timeout would run past
+        TOTAL_BUDGET_S. Pacing happens first, so it is not part of the latency or the budget.
+        """
+        self._pace()
         started = time.perf_counter()
         retries = 0
         while True:
             try:
                 reply = self._send(system, user)
             except _Retry as r:
-                if retries == 1:
+                elapsed = time.perf_counter() - started
+                if retries == 1 or elapsed + r.wait + self.timeout_s > TOTAL_BUDGET_S:
                     raise self._unavailable(r.error_class, r.detail) from None
                 retries = 1
                 if r.wait:
@@ -252,9 +302,10 @@ class LLMClient:
             "response_format": {"type": "json_object"},
         }
         headers = {"Authorization": f"Bearer {self.api_key}"}
-        self._pace()
+        # A short connect limit keeps one attempt from using the budget on a dead host.
+        timeout = httpx.Timeout(self.timeout_s, connect=min(3.0, self.timeout_s))
         try:
-            with httpx.Client(timeout=self.timeout_s, transport=self._transport) as http:
+            with httpx.Client(timeout=timeout, transport=self._transport) as http:
                 resp = http.post(f"{self.base_url}/chat/completions", json=body, headers=headers)
         except httpx.TimeoutException:
             raise _Retry("timeout", f"no reply within {self.timeout_s}s") from None
@@ -275,9 +326,14 @@ class LLMClient:
             raise _Retry("rate_limited", "HTTP 429", wait=wait)
         if status >= 500:
             raise _Retry("server", f"HTTP {status}")
+        if status == 400 and ("API_KEY_INVALID" in resp.text or "API key not valid" in resp.text):
+            # Gemini reports a bad key as a 400, not a 401.
+            _circuit_error = "auth"
+            raise self._unavailable("auth", "HTTP 400 invalid key")
         if status >= 400:
-            # A bad model name or URL: retrying the same request cannot help.
-            raise self._unavailable("server", f"HTTP {status} {resp.text}")
+            # A bad model name or URL: retrying the same request cannot help. The body
+            # is left out of the detail because providers sometimes echo the request.
+            raise self._unavailable("server", f"HTTP {status}")
         return self._parse(resp)
 
     def _parse(self, resp: httpx.Response) -> LLMReply:
@@ -285,8 +341,8 @@ class LLMClient:
         try:
             data = resp.json()
             raw = data["choices"][0]["message"]["content"]
-            parsed = json.loads(raw)
-        except (ValueError, KeyError, IndexError, TypeError):
+            parsed = json.loads(_strip_fence(raw))
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError):
             raise _Retry("bad_json", "reply was not a JSON object") from None
         if not isinstance(parsed, dict):
             raise _Retry("bad_json", "reply was not a JSON object")
@@ -294,8 +350,8 @@ class LLMClient:
         return LLMReply(
             parsed=parsed,
             raw=raw,
-            tokens_in=int(usage.get("prompt_tokens") or 0),
-            tokens_out=int(usage.get("completion_tokens") or 0),
+            tokens_in=_as_int(usage.get("prompt_tokens")),
+            tokens_out=_as_int(usage.get("completion_tokens")),
             latency_ms=0.0,
             retries=0,
             model=str(data.get("model") or self.model),

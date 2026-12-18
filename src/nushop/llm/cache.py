@@ -28,6 +28,10 @@ def cache_key(model: str, system: str, user: str) -> str:
     """Hash the model and both prompts into the entry name.
 
     The parts are joined with a NUL byte so ("ab", "c") and ("a", "bc") differ.
+
+    Only the model and the two prompts count. There is no separate prompt-version
+    field, so bumping a prompt version invalidates old entries only if the version
+    string is written inside the system prompt. The base URL is not part of the key.
     """
     joined = "\0".join((model, system, user))
     return hashlib.sha256(joined.encode()).hexdigest()
