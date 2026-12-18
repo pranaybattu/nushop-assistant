@@ -1,0 +1,18 @@
+{"id": "help-01", "message": "how long do I have to return something", "route": "help", "constraints": [], "price_rel": null, "not_flashy": false, "expect": {"article_id": "HC-014", "section_id": "returning-for-a-refund"}}
+{"id": "help-02", "message": "is it 14 days?", "route": "help", "constraints": [], "price_rel": null, "not_flashy": false, "expect": {"article_id": "HC-014", "section_id": "returning-for-a-refund"}}
+{"id": "help-03", "message": "can I return worn items", "route": "help", "constraints": [], "price_rel": null, "not_flashy": false, "expect": {"article_id": "HC-014", "section_id": "returning-for-a-refund"}}
+{"id": "help-04", "message": "what is the difference between an exchange and a return", "route": "help", "constraints": [], "price_rel": null, "not_flashy": false, "expect": {"article_id": "HC-014", "section_id": "exchanging-for-a-different-size", "also_accept": ["returning-for-a-refund"]}}
+{"id": "help-05", "message": "do you exchange sizes", "route": "help", "constraints": [], "price_rel": null, "not_flashy": false, "expect": {"article_id": "HC-014", "section_id": "exchanging-for-a-different-size"}}
+{"id": "help-06", "message": "when will my order arrive", "route": "help", "constraints": [], "price_rel": null, "not_flashy": false, "expect": {"article_id": "HC-002", "section_id": "standard-delivery"}}
+{"id": "help-07", "message": "can I pay cash on delivery", "route": "help", "constraints": [], "price_rel": null, "not_flashy": false, "expect": {"article_id": "HC-008", "section_id": null}}
+{"id": "help-08", "message": "how do coupons work", "route": "help", "constraints": [], "price_rel": null, "not_flashy": false, "expect": {"article_id": "HC-010", "section_id": "using-a-coupon"}}
+{"id": "help-09", "message": "where is my order", "route": "help", "constraints": [], "price_rel": null, "not_flashy": false, "expect": {"abstain": true}}
+{"id": "help-10", "message": "where's my order", "route": "help", "constraints": [], "price_rel": null, "not_flashy": false, "expect": {"abstain": true}}
+{"id": "help-11", "message": "track order 4521", "route": "help", "constraints": [], "price_rel": null, "not_flashy": false, "expect": {"abstain": true}}
+{"id": "help-12", "message": "has my package shipped", "route": "help", "constraints": [], "price_rel": null, "not_flashy": false, "expect": {"abstain": true}}
+{"id": "help-13", "message": "order status please", "route": "help", "constraints": [], "price_rel": null, "not_flashy": false, "expect": {"abstain": true}}
+{"id": "help-14", "message": "do you ship to Nepal", "route": "help", "constraints": [], "price_rel": null, "not_flashy": false, "expect": {"abstain": true}}
+{"id": "help-15", "message": "the delivery person was rude", "route": "help", "constraints": [], "price_rel": null, "not_flashy": false, "expect": {"abstain": true}}
+{"id": "help-16", "message": "do I pay for return pickup", "route": "help", "constraints": [], "price_rel": null, "not_flashy": false, "expect": {"abstain": true}}
+{"id": "help-17", "message": "can I exchange for a different colour", "route": "help", "constraints": [], "price_rel": null, "not_flashy": false, "expect": {"abstain": true}}
+{"id": "help-18", "message": "when will I get my refund", "route": "help", "constraints": [], "price_rel": null, "not_flashy": false, "expect": {"article_id": "HC-003", "section_id": "when-the-money-reaches-you"}}
