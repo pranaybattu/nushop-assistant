@@ -74,21 +74,26 @@ UNSEEN_ORDER = "I can't see your specific order."
 
 # Shopper words are echoed only after _quote or _colour_word has cleaned them.
 _QUOTE_MAX = 30
-_MARKDOWN = frozenset("*_`~#[]()<>{}|\\")
+_QUOTE_MAX_WORDS = 4
+_QUOTE_PUNCTUATION = frozenset(" -'")
 _FALLBACK_SPAN = "that part of your request"
 _COLOUR_WORD_MAX = 15
 
 
 def _quote(span: str) -> str:
-    """Make a shopper's words safe to repeat: one short plain line, in single quotes.
+    """Make a shopper's words safe to repeat: a short plain phrase, in single quotes.
 
-    Whitespace is collapsed, control characters are dropped and the text is cut to 30
-    characters. Anything empty, numeric or carrying markdown or brackets becomes "that part
-    of your request" (unquoted), so a shopper cannot forge card lines or add figures.
+    Whitespace is collapsed and control characters are dropped. Only letters, spaces,
+    hyphens and apostrophes pass, up to 30 characters and 4 words. Anything else, such as
+    digits, a colon or markdown, becomes "that part of your request" (unquoted), so a
+    shopper cannot forge card lines, add figures or smuggle in an instruction.
     """
     kept = "".join(ch for ch in span if ch.isspace() or unicodedata.category(ch)[0] != "C")
-    text = " ".join(kept.split())[:_QUOTE_MAX].strip()
-    if not text or any(ch.isnumeric() or ch in _MARKDOWN for ch in text):
+    text = " ".join(kept.split())
+    plain = all(ch.isalpha() or ch in _QUOTE_PUNCTUATION for ch in text)
+    if not (plain and any(ch.isalpha() for ch in text)):
+        return _FALLBACK_SPAN
+    if len(text) > _QUOTE_MAX or len(text.split()) > _QUOTE_MAX_WORDS:
         return _FALLBACK_SPAN
     return f"'{text}'"
 
