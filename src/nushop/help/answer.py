@@ -12,12 +12,19 @@ import re
 from nushop.policy import TRACKING_PATTERNS, normalise_apostrophes
 from nushop.types import HelpOutcome, HelpPick, HelpUnit, Snapshot
 
-# Order or refund questions that are about the shopper's own purchase but are not tracking.
-# They still get the policy answer, plus a note that we cannot see their order.
+# Timing questions about the shopper's own order, refund or money, which are not tracking.
+# They still get the policy answer, plus a note that we cannot see their order. General
+# questions such as "how do I return my order" deliberately do not match.
 _PERSONAL_NOTE = re.compile(
-    r"\bmy\s+(?:\w+\s+)?(?:orders?|parcels?|packages?|refunds?)\b"
+    r"\bwhen\s+will\s+(?:my|the)\s+(?:\w+\s+)?(?:orders?|parcels?|packages?|refunds?|money)\b"
+    r"|\bhow\s+long\s+until\s+my\b"
     r"|\bwhen\s+will\s+i\s+(?:get|receive)\b"
+    r"|\bwhen\s+will\s+it\s+arrive\b"
 )
+
+# The least a quoted sentence must be, so a lone word or number cannot pass as support.
+_MIN_SUPPORT_CHARS = 12
+_MIN_SUPPORT_WORDS = 3
 
 _CURLY_DOUBLE = str.maketrans({"“": '"', "”": '"', "„": '"'})
 
@@ -83,13 +90,32 @@ def _exact_slice(body: str, sentence: str) -> str | None:
     is the file's own text and never the model's.
     """
     wanted = _normalise(sentence)
-    if not wanted:
-        return None
+    if len(wanted) < _MIN_SUPPORT_CHARS or len(wanted.split()) < _MIN_SUPPORT_WORDS:
+        return None  # a stray word or number is not a quote
     folded, origin = _normalise_with_map(body)
     start = folded.find(wanted)
-    if start < 0:
-        return None
-    return body[origin[start] : origin[start + len(wanted) - 1] + 1]
+    while start >= 0:
+        end = start + len(wanted)
+        if _on_word_edges(folded, start, end):
+            piece = body[origin[start] : origin[end - 1] + 1]
+            return _drop_lone_bold(piece)
+        start = folded.find(wanted, start + 1)
+    return None
+
+
+def _on_word_edges(folded: str, start: int, end: int) -> bool:
+    """Say whether ``folded[start:end]`` begins and ends at a word edge, not mid-word."""
+    return (start == 0 or not folded[start - 1].isalnum()) and (
+        end == len(folded) or not folded[end].isalnum()
+    )
+
+
+def _drop_lone_bold(piece: str) -> str:
+    """Remove the last ``**`` when the slice cuts through a bold run and leaves one unpaired."""
+    if piece.count("**") % 2 == 0:
+        return piece
+    cut = piece.rfind("**")
+    return piece[:cut] + piece[cut + 2 :]
 
 
 def answer_help(

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -65,9 +66,8 @@ def test_missing_section_needs_a_single_unit_article(snap):
     assert answer_help("return window", sectioned, snap, degraded=False).abstain_reason == (
         "invalid_ref"
     )
-    single = next(
-        u for u in snap.help if sum(v.article_id == u.article_id for v in snap.help) == 1
-    )
+    per_article = Counter(u.article_id for u in snap.help)
+    single = next(u for u in snap.help if per_article[u.article_id] == 1)
     sentence = single.body.split(".")[0] + "."
     out = answer_help("a question", _pick(single.article_id, None, sentence), snap, degraded=False)
     assert out.unit == single and out.abstain_reason is None
@@ -141,12 +141,35 @@ def test_empty_support_is_invalid_ref(snap, sentence):
     assert answer_help("return window", pick, snap, degraded=False).abstain_reason == "invalid_ref"
 
 
+@pytest.mark.parametrize("sentence", ["Returns", "10 days", "eturn", "a", "0 days of delivery"])
+def test_fragments_and_mid_word_matches_are_invalid_ref(snap, sentence):
+    """A stray word, a number or a mid-word cut is not a quote, even in the right section."""
+    pick = _pick("HC-014", RETURNS, sentence)
+    assert answer_help("return window", pick, snap, degraded=False).abstain_reason == (
+        "invalid_ref"
+    )
+
+
+def test_lone_bold_marker_is_stripped_from_support(snap):
+    """A slice that ends inside a bold run does not leave a dangling marker."""
+    pick = _pick("HC-014", RETURNS, "accepted within 10 days")
+    out = answer_help("return window", pick, snap, degraded=False)
+    assert out.support == "accepted within 10 days"
+    assert "**" not in out.support
+
+
 @pytest.mark.parametrize(
     "message, expected",
     [
         ("when will my order arrive", True),
         ("when will I get my refund", True),
+        ("when will the parcel reach me", True),
+        ("when will my money come back", True),
+        ("how long until my refund shows up", True),
+        ("when will it arrive", True),
         ("how long do I have to return something", False),
+        ("how do I return my order", False),
+        ("can I cancel my order", False),
     ],
 )
 def test_personal_order_flavour_adds_a_note(snap, message, expected):
