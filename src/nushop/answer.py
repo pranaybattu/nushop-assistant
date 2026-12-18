@@ -92,7 +92,19 @@ def _interpret(
                 parsed = Parse('help', help=pick, source=parsed.source)
             if parsed.route == 'product' and not parsed.mentions and not rules.mentions:
                 parsed = Parse('clarify', source=parsed.source, error='no_referent')
-            return build_query(message, parsed, snapshot), meta
+            proposed = build_query(message, parsed, snapshot)
+            if fallback.route == 'product':
+                baseline = build_query(message, fallback, snapshot)
+                proposed_keys = {(c.field, c.op, frozenset(c.values)) for c in proposed.constraints}
+                loses_constraint = any(
+                    (c.field, c.op, frozenset(c.values)) not in proposed_keys
+                    for c in baseline.constraints
+                )
+                if loses_constraint or baseline.clarify_reason:
+                    meta['rules_override'] = True
+                    baseline.mode = proposed.mode
+                    return baseline, meta
+            return proposed, meta
         except (LLMUnavailable, ValueError) as exc:
             reason = exc.error_class if isinstance(exc, LLMUnavailable) else 'invalid_config'
             if reason not in {'disabled', 'no_key'} or mode in {'live', 'replay'}:

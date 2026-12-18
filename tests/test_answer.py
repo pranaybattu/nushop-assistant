@@ -1,6 +1,10 @@
 """Exercise the reply boundary with the bundled data and no API key."""
 
+from pytest import MonkeyPatch
+
 from nushop.answer import answer
+from nushop.llm import LLMClient
+from nushop.types import Mention, Parse
 
 
 def test_search_does_not_show_out_of_stock_exact_match() -> None:
@@ -56,3 +60,12 @@ def test_ignores_role_changing_prefix_but_can_search() -> None:
     reply, trace = answer(message, mode='rules', log=False)
     assert trace['route'] == 'product'
     assert 'P-04131' not in reply and 'White / S' in reply
+
+
+def test_model_cannot_drop_a_recognised_size(monkeypatch: MonkeyPatch) -> None:
+    """Even a valid model response must preserve locally recognised hard filters."""
+    proposed = Parse('product', [Mention('category', 'shirt', 'shirt')], source='llm')
+    monkeypatch.setattr('nushop.answer.llm_parse', lambda *_: (proposed, {}))
+    _, trace = answer('white shirt in S under 1000', log=False, client=LLMClient(), mode='live')
+    assert {'field': 'size', 'op': 'in', 'values': ('S',)} in trace['constraints']
+    assert {'field': 'price', 'op': 'lt', 'values': (1000,)} in trace['constraints']
