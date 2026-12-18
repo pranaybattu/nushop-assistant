@@ -9,6 +9,7 @@ appear on a card line, only how many products are listed and what surrounds them
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Sequence
 from functools import cache
 from pathlib import Path
@@ -44,7 +45,6 @@ CARD_LINE_RE = re.compile(
 )
 
 MAX_VARIANTS_SHOWN = 3
-RAW_DIR = Path(__file__).resolve().parents[3] / "data" / "raw"
 
 _SYMBOLS = {"lt": "<", "le": "≤", "gt": ">", "ge": "≥"}
 _FIELD_ORDER = {"category": 0, "color": 1, "size": 2, "waist": 3, "inseam": 4, "price": 5}
@@ -72,10 +72,33 @@ SUPPORT_LEAD_IN = "You can reach support here:"
 NO_CONTEXT = "I don't keep earlier messages yet; searching this on its own."
 UNSEEN_ORDER = "I can't see your specific order."
 
+# Shopper words are echoed only after _quote or _colour_word has cleaned them.
+_QUOTE_MAX = 30
+_MARKDOWN = frozenset("*_`~#[]()<>{}|\\")
+_FALLBACK_SPAN = "that part of your request"
+_COLOUR_WORD_MAX = 15
 
-# ---------------------------------------------------------------------------
-# Card lines
-# ---------------------------------------------------------------------------
+
+def _quote(span: str) -> str:
+    """Make a shopper's words safe to repeat: one short plain line, in single quotes.
+
+    Whitespace is collapsed, control characters are dropped and the text is cut to 30
+    characters. Anything empty, numeric or carrying markdown or brackets becomes "that part
+    of your request" (unquoted), so a shopper cannot forge card lines or add figures.
+    """
+    kept = "".join(ch for ch in span if ch.isspace() or unicodedata.category(ch)[0] != "C")
+    text = " ".join(kept.split())[:_QUOTE_MAX].strip()
+    if not text or any(ch.isnumeric() or ch in _MARKDOWN for ch in text):
+        return _FALLBACK_SPAN
+    return f"'{text}'"
+
+
+def _colour_word(span: str) -> str:
+    """The shopper's colour word when it is one short plain word, else "that colour"."""
+    word = span.strip().lower()
+    if word.isascii() and word.isalpha() and len(word) <= _COLOUR_WORD_MAX:
+        return word
+    return "that colour"
 
 
 def option_label(variant: Variant) -> str:
@@ -122,11 +145,6 @@ def _card_lines(card: Card, config: Config) -> tuple[list[str], list[Claim]]:
     return lines, claims
 
 
-# ---------------------------------------------------------------------------
-# Chips: what we searched for, built from enum values only
-# ---------------------------------------------------------------------------
-
-
 def _chip(constraint: Constraint) -> str | None:
     """One chip for a constraint, or None when it has no values to show (an unstocked colour)."""
     c = constraint
@@ -170,11 +188,6 @@ def chips(query: Query) -> tuple[list[str], list[Claim]]:
     return texts, claims
 
 
-# ---------------------------------------------------------------------------
-# Alternatives
-# ---------------------------------------------------------------------------
-
-
 def _alternative_label(alt: Alternative) -> tuple[str, list[Claim]]:
     """Name the relaxed constraint, with the shopper's own figure next to the record price."""
     relaxed = alt.relaxed
@@ -185,9 +198,11 @@ def _alternative_label(alt: Alternative) -> tuple[str, list[Claim]]:
             return f"Over your ₹{value:,} budget", claims
         return f"Under your ₹{value:,} minimum", claims
     if relaxed.field == "color":
-        wanted = " or ".join(str(v) for v in relaxed.values) or relaxed.span
-        got = alt.card.variants[0].get("color").value
-        return f"In {got} instead of {wanted}", []
+        wanted = " or ".join(str(v) for v in relaxed.values) or _colour_word(relaxed.span)
+        got = alt.card.variants[0].get("color")
+        if got.state != "known":
+            return f"In another colour instead of {wanted}", []
+        return f"In {got.value} instead of {wanted}", []
     if relaxed.field == "occasion":
         return "Not tagged for " + " or ".join(str(v) for v in relaxed.values), []
     return f"Without your {relaxed.field} filter", []
@@ -205,11 +220,6 @@ def _alternative_lines(
         lines += [_title_line(alt.card, config), f"{label}: {card_line(variant)}"]
         claims += label_claims + variant_claims(variant)
     return lines, claims
-
-
-# ---------------------------------------------------------------------------
-# Gaps
-# ---------------------------------------------------------------------------
 
 
 def _sold() -> str:
@@ -239,7 +249,10 @@ def _budget_claim(query: Query, value: int) -> Claim:
 
 
 def _gap_line(gap: Gap, query: Query) -> tuple[str, list[Claim]] | None:
-    """One sentence for one engine Gap, or None for kinds that are read from the Query."""
+    """One sentence for one engine Gap, or None for kinds that are read from the Query.
+
+    Raises ValueError for a kind with no sentence, so a new Gap can't be dropped quietly.
+    """
     d = gap.detail
     if gap.kind == "unknown_excluded":
         n = _count(d, "products")
@@ -266,7 +279,7 @@ def _gap_line(gap: Gap, query: Query) -> tuple[str, list[Claim]] | None:
         return NO_CONTEXT, []
     if gap.kind in ("not_stocked", "unhandled", "degraded"):
         return None  # said from query.unhandled and query.mode
-    return f"Note: {gap.kind.replace('_', ' ')}.", []
+    raise ValueError(f"no sentence for gap kind {gap.kind!r} in a product reply")
 
 
 def _cutoff_line(query: Query, result: Result) -> tuple[str, list[Claim]] | None:
@@ -290,18 +303,22 @@ def _unhandled_line(item: Unhandled, query: Query, result: Result) -> str:
             str(v.get("color").value) for a in result.alternatives for v in a.card.variants
         }
         close = [c for c in item.near if c in stocked]
-        text = f"We don't stock {item.span}."
+        text = f"We don't stock {_colour_word(item.span)}."
         if close:
             where = f" in {_plural_noun(query, 2)}" if query.category() else ""
             text += f" Closest{where}: {', '.join(close)}."
         return text
     if item.reason == "category_not_stocked":
-        return f"We don't stock {item.span}. We sell {_sold()}."
-    return f"I can't filter by '{item.span}' yet."
+        return f"We don't stock {_quote(item.span)}. We sell {_sold()}."
+    return f"I can't filter by {_quote(item.span)} yet."
 
 
-def _gap_lines(query: Query, result: Result) -> tuple[list[str], list[Claim]]:
-    """Every Gap and every unhandled word as a plain sentence, so nothing is silent."""
+def gap_lines(query: Query, result: Result) -> tuple[list[str], list[Claim]]:
+    """Every Gap and every unhandled word as a plain sentence, so nothing is silent.
+
+    These are the same lines that sit in the product reply. `safe_render` takes them so its
+    fallback can keep them.
+    """
     lines: list[str] = []
     claims: list[Claim] = []
     found = [_cutoff_line(query, result)]
@@ -312,11 +329,6 @@ def _gap_lines(query: Query, result: Result) -> tuple[list[str], list[Claim]]:
             claims += entry[1]
     lines += [_unhandled_line(u, query, result) for u in query.unhandled]
     return lines, claims
-
-
-# ---------------------------------------------------------------------------
-# Shared pieces
-# ---------------------------------------------------------------------------
 
 
 def _tail(
@@ -338,11 +350,6 @@ def _dedupe(claims: list[Claim]) -> list[Claim]:
 def _opener(config: Config, key: str) -> list[str]:
     """The friendly opening line for warm_helpful; brisk_minimal gets none."""
     return [_WARM_OPENERS[key]] if config.persona == "warm_helpful" else []
-
-
-# ---------------------------------------------------------------------------
-# Product replies
-# ---------------------------------------------------------------------------
 
 
 def render_product(query: Query, result: Result, config: Config) -> tuple[str, list[Claim]]:
@@ -375,7 +382,7 @@ def render_product(query: Query, result: Result, config: Config) -> tuple[str, l
     elif result.status == "empty":
         lines.append("Nothing in stock matches all of that.")
 
-    gap_text, gap_claims = _gap_lines(query, result)
+    gap_text, gap_claims = gap_lines(query, result)
     tail, tail_claims = _tail(config, query.mode)
     claims += gap_claims + tail_claims
     return "\n".join(lines + gap_text + tail), _dedupe(claims)
@@ -394,15 +401,10 @@ def product_tokens(result: Result) -> list[str]:
     return list(dict.fromkeys(tokens))
 
 
-# ---------------------------------------------------------------------------
-# Help replies
-# ---------------------------------------------------------------------------
-
-
 @cache
-def _contact_unit() -> HelpUnit:
+def _contact_unit(raw_dir: str) -> HelpUnit:
     """The HC-011 contact unit from the snapshot, so details are never typed into code."""
-    return next(u for u in load_snapshot(RAW_DIR).help if u.article_id == "HC-011")
+    return next(u for u in load_snapshot(raw_dir).help if u.article_id == "HC-011")
 
 
 def _source_line(unit: HelpUnit) -> str:
@@ -413,10 +415,13 @@ def _source_line(unit: HelpUnit) -> str:
     return "Source: " + " · ".join(parts)
 
 
-def render_help(outcome: HelpOutcome, config: Config) -> tuple[str, list[Claim]]:
+def render_help(
+    outcome: HelpOutcome, config: Config, raw_dir: str | Path = "data/raw"
+) -> tuple[str, list[Claim]]:
     """Render a verified help answer, or an abstain that points at the HC-011 contact.
 
-    The section body is printed exactly as it is in the source file.
+    The section body is printed exactly as it is in the source file. `raw_dir` is read only
+    for an abstain, to find the contact details; it defaults to the build step's folder.
     """
     unit = outcome.unit
     if unit is not None and outcome.abstain_reason is None:
@@ -429,7 +434,7 @@ def render_help(outcome: HelpOutcome, config: Config) -> tuple[str, list[Claim]]
         claims = help_claims(unit, outcome.support)
         mode = None
     else:
-        contact = _contact_unit()
+        contact = _contact_unit(str(raw_dir))
         if outcome.abstain_reason == "personal_state":
             lines = [PERSONAL_STATE]
         else:
@@ -440,10 +445,6 @@ def render_help(outcome: HelpOutcome, config: Config) -> tuple[str, list[Claim]]
     tail, tail_claims = _tail(config, mode)
     return "\n".join(lines + tail), _dedupe(claims + tail_claims)
 
-
-# ---------------------------------------------------------------------------
-# Simple replies
-# ---------------------------------------------------------------------------
 
 _CLARIFY = {
     "no_referent": (
