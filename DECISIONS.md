@@ -99,6 +99,14 @@ The cost of a missed or unanswered request is not equal to the cost of displayin
 
 **Open decisions before implementation:** authoritative inventory freshness and API contract; deployment region and data retention; expected traffic mix and provider quota; corpus growth estimates; agreed budget per successful request and acceptable answer coverage for ambiguous policies.
 
+## 7. Submitted baseline: assumptions, trade-offs and AI tool use
+
+Category, colour (including negated colour), size/waist/inseam, budget, material and named attributes such as formal or embroidered are hard constraints: a shown variant must prove each one, and unknown values fail even a negative filter. Vague preferences are not invented into hard caps — “not too flashy” demotes embellished items, and “not the expensive ones” cuts at a real price from the matching set (its lower median) rather than a made-up round number. Deliberate scope cuts in the baseline: one message at a time (no multi-turn memory, so a stale budget or size cannot leak into a new search), replies in English even when a Hinglish message parses, and typo handling limited to known variants rather than fuzzy guessing that could change a size or price. The optional model exists for language coverage on paraphrases the rules miss, never as factual authority: it proposes a route and spans, the ledger re-checks every span against the shopper's words, and code compiles the constraints, so a model mistake can lose recall but cannot put a wrong price, size or stock count in front of a shopper.
+
+The trade-off I am least happy with is recall. The offline eval's 275/932 eligible variants shown (29.5%) mixes intentional display caps with unknown-field exclusion, and separating those two causes is the first eval improvement I would make, because only one of them is a correctness choice. Strict offline help patterns also leave useful queries unanswered, and a valid quotation can still come from the wrong section; it is not evidence of correctness by itself. Median offline latency is about 4 ms per message in rules mode; live-mode latency and cost are measured separately rather than claimed from the offline run.
+
+**AI tool use.** I used Hermes to coordinate Codex Sol coding and independent reviews, with Sonnet/Opus earlier in the project. I rejected the original practice of accepting any matching fragment as a help quote after review showed that a single common word would pass, and moved decisions about price bounds, stock and accepted evidence into deterministic code instead of relying on the model's instructions. A final review pass with Cosine (my personal agent) re-ran the offline eval from a clean clone and flagged that the decision record undersold the design; the hard/soft constraint line, scope cuts and eval framing above were surfaced rather than changing behaviour.
+
 ## Sources
 
 [1] https://github.com/pgvector/pgvector — pgvector documentation
