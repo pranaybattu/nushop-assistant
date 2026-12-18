@@ -88,6 +88,7 @@ class HelpUnit:
     section_title: str | None
     anchor: str | None
     body: str  # raw markdown of the section, byte-for-byte from the file
+    source_filename: str | None = None
 
 
 @dataclass(frozen=True)

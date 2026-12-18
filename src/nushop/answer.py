@@ -14,7 +14,7 @@ from nushop.engine import run
 from nushop.help.answer import answer_help
 from nushop.help.rules import looks_like_help, rules_pick
 from nushop.llm import LLMClient, LLMUnavailable
-from nushop.policy import TRACKING_PATTERNS
+from nushop.policy import TRACKING_PATTERNS, normalise_apostrophes
 from nushop.render.guard import safe_render
 from nushop.render.render import (
     gap_lines,
@@ -71,7 +71,7 @@ def _interpret(
         return Query('off_topic'), {}
     rules = rules_parse(message, snapshot)
     pick = rules_pick(message, snapshot)
-    tracking = any(pattern.search(message) for pattern in TRACKING_PATTERNS)
+    tracking = any(pattern.search(normalise_apostrophes(message)) for pattern in TRACKING_PATTERNS)
     help_like = rules.route == 'help' or (
         not any(mention.kind == 'category' for mention in rules.mentions)
         and (looks_like_help(message) or pick.article_id != 'NOT_COVERED')

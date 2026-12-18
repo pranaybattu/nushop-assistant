@@ -22,7 +22,7 @@ Unknown values fail even a negative filter. This hides real inventory when title
 
 ## Where it breaks and what to monitor
 
-The parser does not recognise every typo, synonym, complex negation, or conversational reference. Rules and a live model should be measured separately. Monitor incorrect printed facts and constraint violations as stop-ship signals, and review false empties, unknown-field exclusions, clarification rates, incorrect help sections, abstentions, provider fallback, latency and tokens. The corpus supplies citation URLs; the CLI does not check whether those links resolve on the public site. Do not enter personal data in live mode: shopper text is sent to the configured provider.
+The parser does not recognise every typo, synonym, complex negation, or conversational reference. Rules and a live model should be measured separately. Monitor incorrect printed facts and constraint violations as stop-ship signals, and review false empties, unknown-field exclusions, clarification rates, incorrect help sections, abstentions, provider fallback, latency and tokens. The corpus supplies citation URLs. Its public host did not resolve in our environment, so standard help answers also include a link to the matching section in the submission’s pinned copy. Do not enter personal data in live mode: shopper text is sent to the configured provider.
 
 ## Next two weeks
 

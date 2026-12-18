@@ -21,6 +21,7 @@ def test_help_works_without_a_key() -> None:
     reply, trace = answer('how long do I have to return something', mode='rules', log=False)
     assert '10 days' in reply and '14 days' not in reply
     assert 'https://nushop.in/help/returns-exchanges#' in reply
+    assert 'HC-014_returns-exchanges.md#returning-for-a-refund' in reply
     assert trace['help']['article_id'] == 'HC-014'
 
 
@@ -69,3 +70,13 @@ def test_model_cannot_drop_a_recognised_size(monkeypatch: MonkeyPatch) -> None:
     _, trace = answer('white shirt in S under 1000', log=False, client=LLMClient(), mode='live')
     assert {'field': 'size', 'op': 'in', 'values': ('S',)} in trace['constraints']
     assert {'field': 'price', 'op': 'lt', 'values': (1000,)} in trace['constraints']
+
+
+def test_personal_tracking_never_reaches_provider(monkeypatch: MonkeyPatch) -> None:
+    """An apostrophe variant must not bypass the local tracking rule."""
+    def unexpected_call(*_: object) -> None:
+        raise AssertionError('a tracking question reached the provider')
+
+    monkeypatch.setattr('nushop.answer.llm_parse', unexpected_call)
+    _, trace = answer('where’s my order?', log=False, client=LLMClient(), mode='live')
+    assert trace['help']['abstain_reason'] == 'personal_state'

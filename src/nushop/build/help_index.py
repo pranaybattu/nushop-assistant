@@ -62,6 +62,7 @@ def build_help(help_dir: Path, anchors_path: Path = ANCHORS_PATH) -> tuple[HelpU
         common = {
             "article_id": article_id,
             "title": meta["title"],
+            "source_filename": path.name,
             "url": meta["url"],
             "version": str(meta["version"]),
             "last_updated": str(meta["last_updated"]),
