@@ -1,0 +1,7 @@
+# Changes how replies read, never which products come back.
+persona: warm_helpful     # warm_helpful | brisk_minimal
+language: en              # en | hi | hinglish  (only en is built; others fall back with a note)
+verbosity: normal         # detailed | normal | terse
+max_results: 5            # 1-10 products per reply
+currency: INR             # INR only; converting would mean inventing prices
+show_reasoning: true      # show what we understood from the message
