@@ -1,35 +1,50 @@
-# Decisions
+# NuShop shopping assistant: engineering decisions
 
-## Assumptions
+**Status:** Implemented for the take-home submission
 
-A stated size and color refer to a buyable variant, not the product as a whole. “Under” is strict, “up to” is inclusive, and “between” includes both ends. If we cannot read the limit, we ask rather than discard it. Stock and prices are true for the bundled snapshot, not a guarantee about checkout. A fresh request does not inherit an earlier budget or size. I would ask the product owner whether shoppers expect the boundary price to count and for stable help-center section URLs.
+**Related:** [Architecture RFC](docs/RFC-0001-shopping-assistant.md) · [Setup and evaluation](README.md)
 
-## How it works
+## 1. Assumptions
 
-`Catalog and current help articles → cleaned snapshot → checked query → filter or policy lookup → verified reply`.
+- A stated size or colour applies to the in-stock variant being recommended, not to the product as a whole. Price and stock reflect the bundled catalog snapshot, not live checkout availability.
+- Price bounds are literal: “under ₹1,500” means `< 1500`, “up to ₹1,500” means `≤ 1500`, and “between” includes both endpoints. An unreadable budget triggers clarification instead of an unrestricted search.
+- Requests are independent. An earlier size, budget, or other constraint does not carry over.
+- **Product questions:** Should “under” include the boundary price in NuShop’s interface? Which section URLs are stable enough to use as permanent policy citations?
 
-The CLI works on one message at a time. An optional model proposes a route and spans; the rules parser runs without a provider. The ledger checks proposed spans and compiles them into constraints. Product filtering uses typed variant facts, then ranks qualifying offers. If no exact match exists, any alternative must satisfy stock and all but one named, relaxable constraint. Help picks are validated against a current article and section before quoting the original text. Prices and quantities come from records. The final number guard is a second check, not the source of truth.
+## 2. Request flow
 
-## Why this design
+```text
+Bundled catalog + current help articles → local snapshot
+Shopper message → rules or optional model → checked request
+                → variant filter and ranking, or verified policy lookup → reply
+```
 
-- **Typed filtering over embedding search or generated cards.** Similarity cannot enforce a strict price, an available size, or a negated color. The model is useful for phrasing, not arithmetic or stock. The independent oracle evaluates variant membership and printed amounts without reusing the engine.
-- **Small policy index over a vector service.** The eleven current articles fit in memory. In offline mode, narrow topic patterns select sections and unfamiliar cases abstain. The optional model can select among these same sections. We verify the quote, not its relevance. More complex retrieval only makes sense with a larger corpus or evidence that recall is the main issue.
-- **File-backed snapshot over SQL or an external database.** The data is small and immutable during a run. Seed means parsing the provided files and building a disposable local snapshot. Sellers' descriptions are never used, even when they contain plausible prices. Plain Python plus a thin provider client avoids a LangChain/LangGraph orchestration layer; metadata-only JSONL avoids sending traces to a hosted telemetry product such as LangSmith.
+The optional model proposes a route and identifies words in the request. The parser checks those words against the original text and converts them into typed constraints. The engine filters variants before ranking. If there is no exact match, any alternative is in stock, satisfies every other constraint, and names the one relaxed condition. Help answers quote a verified passage from a current article; uncovered questions receive an abstention. A final check rejects unsupported numbers before the reply is printed.
 
-## Trade-offs
+## 3. Decisions and alternatives
 
-Unknown values fail even a negative filter. This hides real inventory when title-only listings lack the needed attribute. I am not happy with the recall loss, but showing a variant as “not embroidered” without evidence is worse. We disclose the missing data rather than implying it is a match. Strict offline help patterns also leave useful queries unanswered. A valid quotation can still come from the wrong section; it is not evidence of correctness by itself.
+- **Typed filters instead of embedding-based product search or generated cards.** Similarity can help identify what a shopper means, but it cannot prove that a specific variant is in stock, meets a strict budget, or excludes a colour. Prices and stock come directly from variant records. An independent oracle checks both eligibility and the facts printed in the reply.
+- **In-memory help index instead of a vector service.** The eleven current articles fit in memory. Offline rules recognise common policy questions; the optional model can handle other phrasings. Both use the same verifier, which proves a passage exists in the cited section but does not prove relevance. Unverified answers are withheld.
+- **File-backed snapshot instead of a database.** The supplied data is small and fixed during a run. A local snapshot supports reproducible setup without another service. Seller descriptions are excluded because they can contain misleading prices or instructions. A thin provider client avoids a separate orchestration framework, and local traces record request metadata rather than raw shopper text.
 
-## Where it breaks and what to monitor
+## 4. Trade-offs
 
-The parser does not recognise every typo, synonym, complex negation, or conversational reference. Rules and a live model should be measured separately. Monitor incorrect printed facts and constraint violations as stop-ship signals, and review false empties, unknown-field exclusions, clarification rates, incorrect help sections, abstentions, provider fallback, latency and tokens. The corpus supplies citation URLs. Its public host did not resolve in our environment, so standard help answers also include a link to the matching section in the submission’s pinned copy. Do not enter personal data in live mode: shopper text is sent to the configured provider.
+Missing attributes fail both positive and negative filters. A listing with no embroidery data cannot be shown as “not embroidered.” This suppresses potentially valid inventory, especially for title-only listings, but avoids claiming a match the catalog cannot support. The reply discloses the exclusion. Improving attribute coverage is preferable to loosening the filter.
 
-## Next two weeks
+Offline policy routing also favours precision over coverage. It abstains on some questions with valid answers, while a model can still select a genuine quote from the wrong section.
 
-1. Confirm the current policy link anchors and inventory freshness with Ops. Add clean catalogue attributes before relaxing unknown-field handling.
-2. Add held-out paraphrases, contrast pairs and help near misses; compare offline and live runs before changing parsing or prompts.
-3. Add a relevance verification step for ambiguous help questions, using measured precision and abstention rather than merely quoting a matching string. Then consider continuity across turns.
+## 5. Failure modes and monitoring
+
+- **Search:** Typo, synonym, and complex negation coverage is incomplete. Track false-empty searches, clarification rates, and exclusions due to missing data. Incorrect prices, stock counts, or constraint violations are release blockers.
+- **Help:** A verified quote may still answer the wrong question. Track wrong-section selections and unnecessary abstentions. The supplied policy host did not resolve during testing, so citations also point to the corresponding passage in the pinned copy.
+- **Provider:** Measure offline and live modes separately. Track fallback rate, latency, and token use. Live mode sends shopper text to the configured provider and should not receive personal data.
+
+## 6. Next two weeks
+
+1. Confirm policy anchors and inventory freshness with Ops, then fill missing attributes on title-only listings. These fixes address failures the parser cannot solve.
+2. Add held-out paraphrases, pairs that change a single constraint, and help questions that resemble covered topics. Compare offline and live results before changing the parser or prompt.
+3. Test a relevance check for ambiguous help questions. Measure whether it reduces wrong-section answers without causing excessive abstention, then revisit follow-up turns.
 
 ## AI tool use
 
-I used Hermes to coordinate Codex Sol coding and independent reviews, with Sonnet/Opus earlier in the project. I rejected the original practice of accepting any matching fragment as a help quote after review showed that a single common word would pass. I also moved decisions about price bounds, stock and accepted evidence into deterministic code instead of relying on the model's instructions.
+Hermes coordinated Codex Sol implementation and independent reviews; Sonnet and Opus reviewed earlier changes. An initial help verifier accepted any matching fragment, which allowed a single common word to pass as evidence. That approach was replaced with minimum-length and word-boundary checks against the cited section. Price bounds, eligibility, and stock checks remain in deterministic code rather than in the prompt.
