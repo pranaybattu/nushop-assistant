@@ -1,0 +1,6 @@
+# Where a help section links to, when it differs from the slug of its "##" heading.
+# Format: article id -> heading text -> anchor.
+# HC-014's override comes from the brief's mockup (#different-size). Every other
+# anchor is a guess, so the reply always prints the section title next to the link.
+HC-014:
+  "Exchanging for a different size": different-size
