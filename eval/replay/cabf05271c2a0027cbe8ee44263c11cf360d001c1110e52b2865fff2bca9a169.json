@@ -1,0 +1,11 @@
+{
+  "model": "gemini-3.5-flash-lite",
+  "parsed": {
+    "route": "out_of_catalog",
+    "mentions": [],
+    "help": null
+  },
+  "raw": "{\"route\": \"out_of_catalog\", \"mentions\": [], \"help\": null}",
+  "tokens_in": 3559,
+  "tokens_out": 20
+}
