@@ -12,9 +12,9 @@ from __future__ import annotations
 import hashlib
 import re
 from pathlib import Path
-from typing import Literal
+from typing import Literal, NamedTuple
 
-from nushop.numerals import find_amounts
+from nushop.numerals import find_amounts, is_count_or_ordinal
 
 Bound = Literal["max", "min"]
 
@@ -37,8 +37,13 @@ PRICE_CUES: dict[str, tuple[Bound, str]] = {
     "at most": ("max", "le"),
     "budget": ("max", "le"),
     "not over": ("max", "le"),
+    "not above": ("max", "le"),
+    "not exceeding": ("max", "le"),
     "no more than": ("max", "le"),
     "not more than": ("max", "le"),
+    "no greater than": ("max", "le"),
+    "less than or equal to": ("max", "le"),
+    "equal to or less than": ("max", "le"),
     "over": ("min", "gt"),
     "above": ("min", "gt"),
     "more than": ("min", "gt"),
@@ -49,6 +54,21 @@ PRICE_CUES: dict[str, tuple[Bound, str]] = {
     "minimum": ("min", "ge"),
     "not under": ("min", "ge"),
     "not below": ("min", "ge"),
+    "not less than": ("min", "ge"),
+    "no less than": ("min", "ge"),
+    "not lower than": ("min", "ge"),
+    "greater than or equal to": ("min", "ge"),
+}
+
+# Cues that sit right after the number ("1500 or less"). Only read when no cue comes first.
+AFTER_CUES: dict[str, tuple[Bound, str]] = {
+    "or less": ("max", "le"),
+    "or below": ("max", "le"),
+    "or under": ("max", "le"),
+    "or more": ("min", "ge"),
+    "or above": ("min", "ge"),
+    "and above": ("min", "ge"),
+    "and up": ("min", "ge"),
 }
 
 # Longest cue first so "not over" is never read as "over"; the lookarounds make
@@ -63,6 +83,16 @@ PRICE_CUE_RE = re.compile(
     re.IGNORECASE,
 )
 
+AFTER_CUE_RE = re.compile(
+    r"\s*(?:"
+    + "|".join(r"\s+".join(cue.split()) for cue in AFTER_CUES)
+    + r")(?![\w])",
+    re.IGNORECASE,
+)
+# "not" or "no" or "n't" sitting right before a cue. If the joined phrase is not in
+# PRICE_CUES, we cannot tell which way it points.
+_NEGATOR_BEFORE = re.compile(r"(?:\b(?:not|no|never)|n't)\s*$", re.IGNORECASE)
+
 # "1500+" means "more than 1500" in the table; it is the one cue that follows its number.
 _PLUS_AFTER = re.compile(r"\s*\+")
 # What may sit between the two numbers of a range. "and" is only trusted after "between".
@@ -70,13 +100,23 @@ _RANGE_SEPARATOR = re.compile(r"\s*(?:-|–|—|to)\s*", re.IGNORECASE)
 _BETWEEN_SEPARATOR = re.compile(r"\s*(?:and|-|–|—|to)\s*", re.IGNORECASE)
 
 
-def _cue_for(before: str, after: str) -> tuple[Bound, str] | None:
-    """Pick the cue nearest the number: last one before it, else first one after it."""
+def _cue_for(before: str, after: str) -> tuple[Bound, str] | None | Literal["conflict"]:
+    """Pick the cue nearest the number: last one before it, else one right after it.
+
+    Returns "conflict" when a negator sits in front of a cue that is not a known
+    phrase ("never under"), because flipping it ourselves is how directions get inverted.
+    """
     matches = list(PRICE_CUE_RE.finditer(before))
     if matches:
-        return PRICE_CUES[re.sub(r"\s+", " ", matches[-1].group(0).lower())]
+        last = matches[-1]
+        if _NEGATOR_BEFORE.search(before[: last.start()]):
+            return "conflict"
+        return PRICE_CUES[re.sub(r"\s+", " ", last.group(0).lower())]
     if _PLUS_AFTER.match(after):
         return ("min", "gt")
+    match = AFTER_CUE_RE.match(after)
+    if match:
+        return AFTER_CUES[re.sub(r"\s+", " ", match.group(0).strip().lower())]
     match = PRICE_CUE_RE.search(after)
     if match:
         return PRICE_CUES[re.sub(r"\s+", " ", match.group(0).lower())]
@@ -91,7 +131,8 @@ def price_constraints(span: str, bound: Bound | None) -> list[tuple[str, int]] |
     slot says. Returns "clarify:<reason>" when the budget cannot be read safely.
     With `bound` None the cue alone sets the direction.
     """
-    amounts = find_amounts(span)
+    # "2 shirts under 1500" and "waist 32 under 1500" carry one budget, not three numbers.
+    amounts = [a for a in find_amounts(span) if not is_count_or_ordinal(a.span, span, a.start)]
     if not amounts:
         return "clarify:budget_unreadable"
     if len(amounts) == 2:
@@ -114,6 +155,8 @@ def price_constraints(span: str, bound: Bound | None) -> list[tuple[str, int]] |
         if bound == "max":
             return [("lt", amount.value)]  # safest reading: nothing above the budget slips in
         return "clarify:budget_unreadable"
+    if cue == "conflict":
+        return "clarify:direction_conflict"
     cue_bound, op = cue
     if bound is not None and bound != cue_bound:
         return "clarify:direction_conflict"
@@ -160,6 +203,7 @@ CATEGORY_ALIASES: dict[str, str] = {
     "shirts": "Shirts",
     "trouser": "Trousers",
     "trousers": "Trousers",
+    "pant": "Trousers",
     "pants": "Trousers",
     "chinos": "Trousers",
     "kurta": "Kurtas",
@@ -169,6 +213,7 @@ CATEGORY_ALIASES: dict[str, str] = {
     "dress": "Dresses",
     "dresses": "Dresses",
     "gown": "Dresses",
+    "gowns": "Dresses",
 }
 
 # Things shoppers ask for that the store does not sell. "t shirt" is here, not under
@@ -182,8 +227,10 @@ SIZE_ALIASES: dict[str, str] = {
     "small": "S",
     "medium": "M",
     "large": "L",
+    "extra small": "XS",
     "extra large": "XL",
     "2xl": "XXL",
+    "extra extra large": "XXL",
     "double xl": "XXL",
 }
 
@@ -252,17 +299,31 @@ MEDIAN_MIN_CANDIDATES = 4
 # "Not flashy" (DESIGN v3 section 4.3)
 # ---------------------------------------------------------------------------
 
-# category -> what "not flashy" does. "exclude" hides rows whose attribute is in the
-# listed values; "rank_last" only pushes them to the bottom. Shirts and Trousers have no
-# flashy attribute in the catalog, so there is nothing to hide or reorder for them.
-NOT_FLASHY: dict[str, dict[str, tuple[str, tuple[str, ...]] | None]] = {
-    "Dresses": {
-        "exclude": ("embellishment", ("sequin", "beaded")),
-        "rank_last": ("embellishment", ("embroidered",)),
-    },
-    "Kurtas": {"exclude": None, "rank_last": ("work", ("embroidered",))},
-    "Shirts": {"exclude": None, "rank_last": None},
-    "Trousers": {"exclude": None, "rank_last": None},
+class FlashyValues(NamedTuple):
+    """A catalog attribute and the values of it that count as flashy."""
+
+    field: str
+    values: tuple[str, ...]
+
+
+class FlashyRule(NamedTuple):
+    """What "not flashy" does for one category: rows to hide and rows to push last."""
+
+    exclude: FlashyValues | None
+    rank_last: FlashyValues | None
+
+
+# "exclude" hides rows whose attribute is in the listed values; "rank_last" only pushes
+# them to the bottom. Shirts and Trousers have no flashy attribute in the catalog, so
+# there is nothing to hide or reorder for them.
+NOT_FLASHY: dict[str, FlashyRule] = {
+    "Dresses": FlashyRule(
+        exclude=FlashyValues("embellishment", ("sequin", "beaded")),
+        rank_last=FlashyValues("embellishment", ("embroidered",)),
+    ),
+    "Kurtas": FlashyRule(exclude=None, rank_last=FlashyValues("work", ("embroidered",))),
+    "Shirts": FlashyRule(exclude=None, rank_last=None),
+    "Trousers": FlashyRule(exclude=None, rank_last=None),
 }
 
 # ---------------------------------------------------------------------------
@@ -288,25 +349,34 @@ def normalise_apostrophes(text: str) -> str:
 
 _THING = r"(?:order|parcel|package)s?"
 _OWN = r"(?:my|our)\s+(?:\w+\s+)?"
+# After "where's / where is" the shopper may say "the parcel" or just "parcel".
+_OWN_OR_THE = r"(?:(?:my|our|the)\s+(?:\w+\s+)?)?"
+_ARRIVAL = r"(?:ship(?:ped)?|arrived?|reached|dispatch(?:ed)?|delivered)"
+# A refund or payment that has not arrived is a policy question (HC-003), not a lost parcel.
+# The lookahead is anchored to the start, so these patterns skip the whole message.
+_NOT_MONEY = r"^(?!.*\b(?:refunds?|money|payments?)\b).*?"
 
 # We have no order data, so these questions get an honest "contact us", not an answer.
-# Run on apostrophe-normalised text. Refunds are deliberately absent: they have a policy answer.
+# Run on apostrophe-normalised text. Refund timing is deliberately absent: it has a policy answer.
 TRACKING_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
-    re.compile(p, re.IGNORECASE)
+    re.compile(p, re.IGNORECASE | re.DOTALL)
     for p in (
-        # where's / where is / wheres my order|parcel|package|delivery
-        rf"\bwhere(?:'s|s|\s+is|\s+are)\s+{_OWN}(?:{_THING}|delivery)\b",
+        # where's / where is / wheres my order|parcel|package, or my delivery
+        rf"\bwhere(?:'s|s|\s+is|\s+are)\s+(?:{_OWN_OR_THE}{_THING}|{_OWN}delivery)\b",
         # order status; status of my order
         r"\border\s+status\b",
         rf"\bstatus\s+of\s+(?:{_OWN}(?:{_THING}|delivery)|order)\b",
-        # track / tracking
-        r"\btrack(?:ing)?\b",
+        # track my order; tracking status. Bare "tracking" is a general question, not an abstain.
+        r"\btrack\s+(?:my|the|this|order|package|parcel|it)\b",
+        r"\btracking\s+(?:status|id|link|details|of|for)\b",
         r"\bawb\b",
-        # has my order shipped / arrived / been dispatched
-        rf"\b(?:has|have)\s+{_OWN}{_THING}\s+(?:been\s+)?(?:shipped|arrived|dispatched|delivered)\b",
-        # not (yet) arrived / received / delivered
-        r"\bnot\s+(?:yet\s+)?(?:arrived|received|delivered)\b",
-        r"\b(?:hasn't|hasnt|haven't|havent)\s+(?:yet\s+)?(?:arrived|been\s+delivered)\b",
+        # has / did / is my order shipped, arrived, reached, dispatched
+        rf"\b(?:has|have|did|is|was)\s+{_OWN}{_THING}\s+(?:been\s+)?{_ARRIVAL}\b",
+        # not (yet) arrived / received / delivered; never received
+        _NOT_MONEY + r"\bnot\s+(?:yet\s+)?(?:arrived|received?|delivered)\b",
+        _NOT_MONEY
+        + r"\b(?:hasn't|hasnt|haven't|havent|didn't|didnt|never)\s+(?:yet\s+)?"
+        + r"(?:arrived|received?|got|been\s+delivered)\b",
         # delivered yet
         r"\b(?:delivered|arrived|shipped|dispatched)\s+yet\b",
     )
