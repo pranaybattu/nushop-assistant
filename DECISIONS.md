@@ -1,35 +1,112 @@
-# Decisions
+# NuShop shopping assistant: architecture RFC and decisions
 
-## Assumptions
+**Status:** Proposed production PoC; the submitted CLI is the implemented baseline.
 
-A stated size and color refer to a buyable variant, not the product as a whole. “Under” is strict, “up to” is inclusive, and “between” includes both ends. If we cannot read the limit, we ask rather than discard it. Stock and prices are true for the bundled snapshot, not a guarantee about checkout. A fresh request does not inherit an earlier budget or size. I would ask the product owner whether shoppers expect the boundary price to count and for stable help-center section URLs.
+**Scope:** Product search and policy assistance. No checkout, order-account access, or multi-turn memory.
 
-## How it works
+**Related:** [Runnable baseline and evaluation](README.md) · [Original architecture RFC](docs/RFC-0001-shopping-assistant.md)
 
-`Catalog and current help articles → cleaned snapshot → checked query → filter or policy lookup → verified reply`.
+## 1. Summary
 
-The CLI works on one message at a time. An optional model proposes a route and spans; the rules parser runs without a provider. The ledger checks proposed spans and compiles them into constraints. Product filtering uses typed variant facts, then ranks qualifying offers. If no exact match exists, any alternative must satisfy stock and all but one named, relaxable constraint. Help picks are validated against a current article and section before quoting the original text. Prices and quantities come from records. The final number guard is a second check, not the source of truth.
+The assistant has two jobs: find offers that satisfy the shopper's constraints, and answer policy questions from current sources. These jobs need different retrieval methods. Product eligibility is a deterministic query over variant records. Policy retrieval is a relevance problem: different phrasings can lead to the same section, and the right outcome sometimes is to abstain.
 
-## Why this design
+The production PoC adds a stateless API, versioned policy retrieval on PostgreSQL with pgvector, bounded model calls, and load tests. LangChain is limited to the model and retrieval adapters. LangSmith is optional for evaluation and approved traces; the service must run without it. The existing CLI and offline evaluation remain available without a database, network, or API key.
 
-- **Typed filtering over embedding search or generated cards.** Similarity cannot enforce a strict price, an available size, or a negated color. The model is useful for phrasing, not arithmetic or stock. The independent oracle evaluates variant membership and printed amounts without reusing the engine.
-- **Small policy index over a vector service.** The eleven current articles fit in memory. In offline mode, narrow topic patterns select sections and unfamiliar cases abstain. The optional model can select among these same sections. We verify the quote, not its relevance. More complex retrieval only makes sense with a larger corpus or evidence that recall is the main issue.
-- **File-backed snapshot over SQL or an external database.** The data is small and immutable during a run. Seed means parsing the provided files and building a disposable local snapshot. Sellers' descriptions are never used, even when they contain plausible prices. Plain Python plus a thin provider client avoids a LangChain/LangGraph orchestration layer; metadata-only JSONL avoids sending traces to a hosted telemetry product such as LangSmith.
+## 2. Requirements and assumptions
 
-## Trade-offs
+- **FR1 — Product facts:** Apply price, size, colour, and stock constraints to the variant, not the product. “Under” is strict, “up to” inclusive, and “between” includes both bounds. An unreadable budget requires clarification. Missing data never satisfies a positive or negative constraint.
+- **FR2 — Alternatives:** Show only after no exact match exists. Relax at most one allowed constraint, label it, and recheck all remaining requirements. Never relax stock, category, size, or an explicit exclusion.
+- **FR3 — Policy:** Use only current, applicable sections. Show the exact supporting passage and its citation. If relevance or provenance cannot be established, abstain rather than answer from model knowledge.
+- **FR4 — Scope:** Treat requests independently. Redirect account-specific questions to support without forwarding the request to a model. Reject over-length requests instead of truncating a possible constraint.
+- **NFR1 — Correctness:** The independent oracle evaluates rendered output, not just internal query objects. Any observed wrong price, stock count, constraint violation, or unsupported policy claim blocks promotion.
+- **NFR2 — Availability and cost:** Bound queue sizes, request deadlines, call concurrency, and token spend. Local product search and narrow policy rules must remain usable during provider or vector-store outages.
+- **NFR3 — Privacy:** Default to synthetic/evaluation data for the PoC. Do not send raw shopper text to telemetry. Live inference with real shopper data requires separate approval of the provider and data-handling controls.
 
-Unknown values fail even a negative filter. This hides real inventory when title-only listings lack the needed attribute. I am not happy with the recall loss, but showing a variant as “not embroidered” without evidence is worse. We disclose the missing data rather than implying it is a match. Strict offline help patterns also leave useful queries unanswered. A valid quotation can still come from the wrong section; it is not evidence of correctness by itself.
+The CLI's price and stock refer to its bundled snapshot, not live checkout. The target service requires an authoritative inventory feed with published freshness limits. Storefront owners must confirm the price-boundary wording, stable help-section URLs, support staff escalation path, and expected traffic mix before launch.
 
-## Where it breaks and what to monitor
+## 3. High-level architecture
 
-The parser does not recognise every typo, synonym, complex negation, or conversational reference. Rules and a live model should be measured separately. Monitor incorrect printed facts and constraint violations as stop-ship signals, and review false empties, unknown-field exclusions, clarification rates, incorrect help sections, abstentions, provider fallback, latency and tokens. The corpus supplies citation URLs. Its public host did not resolve in our environment, so standard help answers also include a link to the matching section in the submission’s pinned copy. Do not enter personal data in live mode: shopper text is sent to the configured provider.
+```mermaid
+flowchart TD
+    CLIENT[Shopper] --> EDGE[API gateway: rate and size limits]
+    EDGE --> API[Stateless assistant API replicas]
+    API --> ROUTE[Local intent and constraint checks]
+    ROUTE -->|Product| PRODUCT[Deterministic filter and rank]
+    ROUTE -->|Policy| RETRIEVE[Lexical and vector retrieval]
+    ROUTE -->|Ambiguous in-scope| MODEL[Bounded model adapter]
+    MODEL --> VALIDATE[Evidence and schema validation]
+    VALIDATE -->|Product| PRODUCT
+    VALIDATE -->|Policy| RETRIEVE
+    PRODUCT -->|Read variants and verify freshness| CATALOG[(Catalog read model)]
+    RETRIEVE -->|Read active version only| POLICY[(Postgres and pgvector)]
+    PRODUCT --> VERIFY[Recheck offers or policy evidence]
+    RETRIEVE --> VERIFY
+    ROUTE -->|Off-topic or account-specific| FIXED[Fixed reply or support handoff]
+    VERIFY --> REPLY[Deterministic response renderer]
+    FIXED --> REPLY
+    API -.-> METRICS[Internal metrics and redacted traces]
+    INGEST[Asynchronous ingestion and validation] --> CATALOG
+    INGEST --> POLICY
+```
 
-## Next two weeks
+### 3.1 Request path
 
-1. Confirm the current policy link anchors and inventory freshness with Ops. Add clean catalogue attributes before relaxing unknown-field handling.
-2. Add held-out paraphrases, contrast pairs and help near misses; compare offline and live runs before changing parsing or prompts.
-3. Add a relevance verification step for ambiguous help questions, using measured precision and abstention rather than merely quoting a matching string. Then consider continuity across turns.
+1. The edge enforces input and rate limits. The service rejects malformed input, routes obvious in-scope requests locally, and returns fixed replies for unsupported work or personal order queries.
+2. An ambiguous shopping request can use a bounded model call. Model output is an untrusted proposal: `route`, source spans, and policy section IDs only. Code validates the schema, checks spans against the original request, preserves recognized constraints, and resolves conflicts or asks a clarifying question.
+3. Product search uses typed predicates in a parameterized query. Only alternatives that pass the one-constraint rule are eligible. Immediately before rendering, the service rechecks freshness, variant identity, price, and stock against the authoritative read path. It does not cache or substitute an old price when that path is unavailable.
+4. For policy questions, use high-confidence rules when possible. Otherwise retrieve lexical and vector candidates from the active policy version, merge the ranked candidate lists, and select from that bounded set. Verify locale, storefront, version, citation, and supporting text. If evidence does not directly address the question, return an abstention with a support path. A relevance gate is required for activation; checking for a literal quotation alone is not enough.
+5. The renderer emits offers, explicitly labeled alternatives, cited policy excerpts, clarification, or abstention. No model output is rendered as a product fact or accepted as a citation URL.
 
-## AI tool use
+### 3.2 Data and service contracts
 
-I used Hermes to coordinate Codex Sol coding and independent reviews, with Sonnet/Opus earlier in the project. I rejected the original practice of accepting any matching fragment as a help quote after review showed that a single common word would pass. I also moved decisions about price bounds, stock and accepted evidence into deterministic code instead of relying on the model's instructions.
+- **Request:** `POST /v1/assist` accepts `{ message, locale, request_id? }`. The server applies storefront scope and bounds `message`. Account identifiers are not part of the contract. Let the gateway issue `429` with a retry hint when capacity is exhausted.
+- **Response:** `{ request_id, status, route, offers, alternatives, citations, notices }`. Product entries carry product and variant IDs, price, currency, a stock indicator, and the fact version or timestamp. A citation identifies `article_id`, `section_id`, `version`, a vetted URL and the verified passage. `status` separates an exact match, no match, clarification, abstention, and dependency failure.
+- **Catalog read model:** Canonical variant rows hold normalized attributes, integer price in minor currency units, availability, source version, and freshness timestamp. Ingest from the inventory source asynchronously. If the read model is stale, require a fresh verification read or withhold buyable offers. Checkout remains outside scope.
+- **Policy read model:** Store `article_id`, `section_id`, `version`, storefront, locale, status, source URL, content hash, text, embedding, and embedding model/version. Index heading-aware sections and keep their parent section for citation. Embeddings are derived data, never the policy source of truth. Build, validate, and audit a new version before atomically switching the active version. Roll back by restoring the previous active pointer.
+- **Dependency contracts:** The model adapter returns evidence proposals; the policy retriever returns section IDs and ranking signals; the verifier resolves IDs to versioned evidence. None of those adapters can write catalog facts, invoke checkout, or choose a URL outside the source set.
+
+## 4. Decisions and alternatives
+
+| Area | Decision | Alternative and trade-off |
+| --- | --- | --- |
+| Product retrieval | Typed SQL and the existing constraint engine decide eligibility. | Vector search can help with soft discovery later, but ranking similarity is not an inventory or price guarantee. Do not add vector product search to the initial PoC. |
+| Policy retrieval | Use PostgreSQL + pgvector for semantic retrieval alongside lexical search. Begin with exact vector search for the small corpus; trial HNSW only if exact search misses the latency budget at expected corpus size. pgvector supports both modes.[1] | Lexical-only remains the offline fallback and evaluation baseline. A dedicated vector service is worth testing only if independent scaling or measured throughput justifies the additional dependency. |
+| Model integration | Put LangChain behind the model and retrieval adapters. Use the Postgres integration only if it supports the required metadata filters, timeouts and evidence identifiers.[2] | Direct clients remain the rollback option. A general-purpose agent or graph is unnecessary for a bounded request with no mutating tools. |
+| Evaluation and telemetry | Preserve the independent offline oracle. Opt in to LangSmith for approved synthetic datasets and sampled, sanitized traces. It supports evaluation workflows, masking and sampling.[3][4][5] | Hosted tracing is not a runtime dependency. Keep aggregate, internal metrics on independently of LangSmith; disable hosted tracing if payload controls or terms do not meet policy. |
+| Serving | Stateless replicas with bounded pools and deadlines. Keep ingestion separate from request serving. | Start with one service and independently scalable workers. Splitting the API into multiple services would add network hops before a bottleneck is measured. |
+
+The cost of a missed or unanswered request is not equal to the cost of displaying an unbuyable offer or inventing policy. Title-only listings with missing attributes are therefore excluded when those fields are required. Measure the recall loss and improve data coverage before relaxing unknown-field behavior.
+
+## 5. Security, fallbacks and operations
+
+- **Trust boundaries:** Treat shopper messages, model output, and retrieved passages as untrusted data. Do not index seller descriptions or pass them to the model. Allowlist the citation origin and resolve section IDs against a current, approved record. Use read-only serving credentials, separate ingestion credentials, and parameterized SQL. Track provenance and refuse unsigned or unapproved policy imports according to the ingestion policy.
+- **Privacy and secrets:** Keep credentials in local ignored environment files or a secret manager. Deny raw prompts, replies, identifiers, and secrets in telemetry. Trace only allowlisted metadata, with masking before export, sampling, retention limits, role-based access and an opt-out switch. Keep tracing off in staging until export tests prove the restrictions.
+- **Overload:** Bound edge rates, shared provider quota, per-replica concurrency and connection pools. Respect a single end-to-end deadline. Retry only transient failures while budget remains; do not retry invalid credentials or exhausted quota. Use circuit breakers, shed expensive requests first, and keep local paths available. Use an approved backoff policy to avoid synchronized retries.
+- **Fallbacks:** Embedding or vector-store failure falls back to lexical or bundled policy rules; otherwise abstain. Model failure uses local rules or clarification. Stale inventory without a fresh read suppresses offers. Telemetry failure cannot affect replies. Distinguish degraded answers from full-system answers in metrics.
+- **Caching and rollback:** Cache only non-sensitive, reusable artifacts initially, such as document embeddings keyed by content and model version, or verified policy excerpts keyed by active version and locale. Do not cache rendered product replies independently of freshness. Deploy independently toggled vector retrieval, model routing and hosted tracing. Route canary traffic back to known-good rules or versions without rebuilding the service.
+- **Metrics and alerts:** Track per-route latency and errors, constraint or quote-verifier failures, wrong-section rate, unnecessary abstentions, false-empty searches, index lag, inventory age, queue depth, rate-limit/fallback volume and model cost per 1,000 requests. Page on any verified wrong fact; set operating thresholds after load and traffic-mix measurements.
+
+## 6. Quality gates and rollout
+
+**Existing baseline.** The bundled offline evaluation recorded 68 cases, 275/275 valid visible exact-match offers, 5/5 valid labeled alternatives, and 25/26 correct help cases. These fixtures do not establish real-traffic accuracy or throughput.
+
+**Proposed pilot targets; not measurements.** Use a representative synthetic replay at 100 requests/s steady and a 300 requests/s burst. Target p95 ≤ 200 ms for the local path and ≤ 3 seconds for model-assisted requests, measured end to end. Record p99, error and shed rates, and fallback rates separately. Calibrate targets to the actual query mix, provider quota and approved budget before production traffic. Under overload, report degradation or an explicit rejection rather than serving stale or unverified data.
+
+1. **Build a runnable PoC:** Keep the offline CLI intact; add the service adapter, versioned ingestion, Postgres policy store, rules fallback and a reproducible local seed. Verify a provider-free run and dependency-failure tests.
+2. **Evaluate retrieval before activation:** Compare rules-only, lexical-only, and hybrid retrieval on held-out paraphrases, near misses, superseded policies and policy-injection fixtures. Report retrieval recall at k, correct-section and citation rates, abstention precision and recall, and added latency. Enable vector routing only if coverage improves without a regression in verified-answer precision or any hard-gate failure. Keep ground-truth price and stock checks deterministic; model-based grading cannot override them.
+3. **Validate reliability and privacy:** Load-test with normal traffic, bursts, store failures, stale inventory and quota exhaustion. Verify that traces contain only approved fields, versions can be rolled back, and provider outages leave the local route usable. CI runs the rule/oracle suite without credentials.
+4. **Promote gradually:** Shadow and compare the candidate on approved data, canary behind flags, and expand only if correctness, latency, fallback and cost hold. Roll back on a hard correctness failure or sustained SLO breach. Defer multi-turn context until it has its own constraint-carryover and safety tests.
+
+**Open decisions before implementation:** authoritative inventory freshness and API contract; deployment region and data retention; expected traffic mix and provider quota; corpus growth estimates; agreed budget per successful request and acceptable answer coverage for ambiguous policies.
+
+## Sources
+
+[1] https://github.com/pgvector/pgvector — pgvector documentation
+
+[2] https://github.com/langchain-ai/langchain-postgres — LangChain Postgres integration
+
+[3] https://docs.langchain.com/langsmith/mask-inputs-outputs — LangSmith: prevent logging sensitive data
+
+[4] https://docs.langchain.com/langsmith/sample-traces — LangSmith: sample traces
+
+[5] https://docs.langchain.com/langsmith/evaluation-types — LangSmith: evaluation types
