@@ -10,16 +10,31 @@ from __future__ import annotations
 
 from functools import cache
 from pathlib import Path
-from typing import Any, get_args
+from typing import Any, Literal, get_args
 
 from nushop.llm import LLMClient, LLMReply, LLMUnavailable
+from nushop.policy import normalise_apostrophes
 from nushop.types import HelpPick, Mention, MentionKind, Parse, Route, Snapshot
 
-PROMPT_PATH = Path(__file__).resolve().parent / "prompts" / "parse_v1.txt"
+PROMPT_PATH = Path(__file__).resolve().parent / "prompts" / "parse_v2.txt"
 
+Bound = Literal["max", "min"]
 _ROUTES: tuple[str, ...] = get_args(Route)
 _KINDS: tuple[str, ...] = get_args(MentionKind)
-_BOUNDS = ("max", "min")
+_BOUNDS: tuple[Bound, ...] = ("max", "min")
+_FIELDS = (
+    "material", "sleeve", "fit", "length", "pattern", "work", "embellishment", "cut", "rise",
+)
+# Kinds whose raw is one of a few fixed words; anything else is the model making things up.
+_FIXED_RAWS = {
+    "sort": ("price_asc", "price_desc"),
+    "style": ("not_flashy",),
+    "price_rel": ("not_expensive",),
+}
+# Only these routes carry mentions; for the rest they are chatter and are cleared.
+_MENTION_ROUTES = ("product", "clarify")
+# A real message holds a handful of ideas, so a long list means the model has gone astray.
+_MAX_MENTIONS = 20
 
 
 @cache
@@ -57,8 +72,13 @@ def _optional_text(value: Any) -> tuple[str | None, bool]:
     return None, False
 
 
-def _parse_mention(item: Any) -> Mention | None:
-    """Turn one JSON item into a Mention, or None if any part of it is malformed."""
+def _parse_mention(item: Any, message: str) -> Mention | None:
+    """Turn one JSON item into a Mention, or None if any part of it is malformed.
+
+    ``message`` must already have its apostrophes normalised. A mention whose span is not
+    a slice of it was not said by the shopper, so it is dropped. A price with no bound
+    is read as a ceiling, which is what the prompt asks the model to do when unsure.
+    """
     if not isinstance(item, dict) or item.get("kind") not in _KINDS:
         return None
     raw, span = _text(item.get("raw")), _text(item.get("span"))
@@ -67,17 +87,24 @@ def _parse_mention(item: Any) -> Mention | None:
     bound, bound_ok = _optional_text(item.get("bound"))
     if raw is None or span is None or not isinstance(negated, bool) or not (field_ok and bound_ok):
         return None
+    kind = item["kind"]
+    if normalise_apostrophes(span) not in message:
+        return None
     if bound is not None and bound not in _BOUNDS:
         return None
-    kind = item["kind"]
+    if kind == "attribute" and field is not None and field not in _FIELDS:
+        return None
+    if kind in _FIXED_RAWS and raw not in _FIXED_RAWS[kind]:
+        return None
     # field and bound only mean something for their own kind; a stray one is noise.
+    price_bound: Bound | None = ("min" if bound == "min" else "max") if kind == "price" else None
     return Mention(
         kind=kind,
         raw=raw,
         span=span,
         negated=negated,
         field=field if kind == "attribute" else None,
-        bound=bound if kind == "price" else None,  # type: ignore[arg-type]
+        bound=price_bound,
     )
 
 
@@ -113,9 +140,10 @@ def llm_parse(
     """Ask the model for the shopper's words and return a validated Parse plus trace figures.
 
     Malformed mentions (or a malformed help object) are dropped and counted in
-    ``Parse.error`` as "invalid:<n>". A reply with an unknown route, or a mentions value
-    that is not a list, cannot be trusted at all, so it is reported as LLMUnavailable
-    ("bad_json") and the caller falls back to the rules parser.
+    ``Parse.error`` as "invalid:<n>". A reply with an unknown route, a mentions value
+    that is not a list, or more than 20 mentions cannot be trusted at all, so it is
+    reported as LLMUnavailable ("bad_json") and the caller falls back to the rules
+    parser. Only product and clarify keep their mentions; other routes get none.
     """
     reply = client.complete_json(load_prompt(), build_user_turn(message, snapshot))
     data = reply.parsed
@@ -125,11 +153,16 @@ def llm_parse(
         raise LLMUnavailable("bad_json", "unknown route")
     if not isinstance(items, list):
         raise LLMUnavailable("bad_json", "mentions is not a list")
+    if len(items) > _MAX_MENTIONS:
+        raise LLMUnavailable("bad_json", f"{len(items)} mentions")
 
+    text = normalise_apostrophes(message)
+    if route not in _MENTION_ROUTES:
+        items = []
     mentions: list[Mention] = []
     dropped = 0
     for item in items:
-        mention = _parse_mention(item)
+        mention = _parse_mention(item, text)
         if mention is None:
             dropped += 1
         else:

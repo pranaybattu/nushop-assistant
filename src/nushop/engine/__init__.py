@@ -23,6 +23,9 @@ def run(query: Query, snapshot: Snapshot) -> Result:
     "not expensive", ``price_rel_candidates`` is the number of candidates the median
     was taken over.
     """
+    # Unknown requests cannot be relaxed into apparently valid offers.
+    if any(item.reason == "no_filter" for item in query.unhandled):
+        return Result(status="empty_na")
     gaps = na_gaps(query, snapshot)
     if gaps:
         _, funnel = funnel_head(query, snapshot)

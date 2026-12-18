@@ -10,12 +10,16 @@ turn into a maroon search, and a budget that cannot be read stops the search.
 from __future__ import annotations
 
 import re
-from typing import Literal, cast
+from typing import cast
 
-from nushop.numerals import find_amounts, is_count_or_ordinal
+from nushop.numerals import find_amounts
 from nushop.policy import (
+    CATEGORY_ALIASES,
+    COLOR_ALIASES,
+    COLOR_NEAR,
     FOLLOW_UP_RE,
     PRICE_CUE_RE,
+    SIZE_ALIASES,
     map_category,
     map_color,
     map_size,
@@ -27,15 +31,26 @@ from nushop.understand.rules_ir import (
     FILTER_FIELDS,
     NOT_EXPENSIVE_RE,
     NOT_FLASHY_RE,
+    SIZE_CONTEXT_RE,
     SORT_ASC_RE,
     SORT_DESC_RE,
-    negation_start,
+    UNSUPPORTED_FEATURE_RE,
+    amount_has_money_context,
+    amount_is_approximate,
+    is_non_price,
+    negation_span,
     resolve_field,
+    rules_parse,
     vocab_terms,
     word_matches,
 )
 
 CLARIFY_REASONS = ("no_referent", "budget_unreadable", "direction_conflict", "value_conflict")
+_EXTRA_PATTERNS = {
+    "sort": (SORT_ASC_RE, SORT_DESC_RE),
+    "price_rel": (NOT_EXPENSIVE_RE,),
+    "style": (NOT_FLASHY_RE,),
+}
 
 
 def _mode(parse: Parse, degraded_reason: str | None) -> str:
@@ -45,15 +60,18 @@ def _mode(parse: Parse, degraded_reason: str | None) -> str:
     return parse.source
 
 
-def _find(msg: str, span: str) -> tuple[int, int] | None:
-    """Return where ``span`` first appears in the message, ignoring case, or None."""
-    found = re.search(re.escape(span), msg, re.IGNORECASE) if span else None
-    return (found.start(), found.end()) if found else None
+def _places(msg: str, span: str) -> list[tuple[int, int]]:
+    """Find exact slices without accepting a word embedded inside another word."""
+    if not span.strip():
+        return []
+    left = r"(?<!\w)" if re.match(r"\w", span[0]) else ""
+    right = r"(?!\w)" if re.match(r"\w", span[-1]) else ""
+    return [h.span() for h in re.finditer(left + re.escape(span) + right, msg, re.I)]
 
 
 def _joined_span(msg: str, spans: list[str]) -> str:
     """One message slice covering all of ``spans``, so a merged constraint keeps a real span."""
-    places = [p for p in (_find(msg, s) for s in spans) if p]
+    places = [places[0] for s in spans if (places := _places(msg, s))]
     if len(set(spans)) == 1 or not places:
         return spans[0]
     return msg[min(s for s, _ in places) : max(e for _, e in places)]
@@ -77,39 +95,85 @@ def _add(q: Query, constraint: Constraint) -> None:
         q.notes.append(note)
 
 
+def _word_hits(text: str, m: Mention) -> list[re.Match[str]]:
+    """Find the raw word or an alias with exactly the same policy meaning."""
+    hits = word_matches(text, m.raw)
+    if m.kind == "color" and map_color(m.raw)[1] is not None:
+        aliases = [a for a in (*COLOR_ALIASES, *COLOR_NEAR) if map_color(a) == map_color(m.raw)]
+    elif m.kind == "size" and map_size(m.raw) is not None:
+        aliases = [a for a, value in SIZE_ALIASES.items() if value == map_size(m.raw)]
+    elif m.kind == "category" and map_category(m.raw)[1] is not None:
+        aliases = [a for a, value in CATEGORY_ALIASES.items() if value == map_category(m.raw)[1]]
+    else:
+        aliases = []
+    return sorted(
+        [*hits, *(h for a in aliases if a != m.raw.lower() for h in word_matches(text, a))],
+        key=lambda h: h.span(),
+    )
+
+
+def _supported(m: Mention, msg: str, places: list[tuple[int, int]]) -> bool:
+    """Require evidence for a mention's kind and raw value inside its actual slice."""
+    if m.kind in _EXTRA_PATTERNS:
+        return any(pattern.search(m.span) for pattern in _EXTRA_PATTERNS[m.kind])
+    if m.kind == "price":
+        return True  # Price is parsed only from the span, never from raw.
+    hits = _word_hits(m.span, m)
+    if m.kind == "size":
+        return any(
+            not SIZE_CONTEXT_RE.match(msg, start + hit.end())
+            for start, _ in places for hit in hits
+        )
+    if m.kind == "waist" and re.fullmatch(r"\d+", m.raw):
+        return bool(hits or re.search(rf"(?<!\w)w-?{m.raw}(?!\w)", m.span, re.I))
+    return bool(hits)
+
+
 def _polarity(msg: str, m: Mention) -> tuple[str, str]:
     """Decide include or exclude from the message, not the Parse. Returns (polarity, span).
 
     Every place the word appears is checked. All inside a negation phrase means exclude;
     some inside and some outside means the shopper contradicted themselves ("conflict").
-    With no place found, the Parse's own flag is all we have.
+    The Parse's own flag is not evidence of negation.
     """
-    starts = [(negation_start(msg, h.start()), h) for h in word_matches(msg, m.raw)]
-    said_no = [(s, h) for s, h in starts if s is not None]
-    said_yes = [h for s, h in starts if s is None]
+    spans = [negation_span(msg, *h.span()) for h in _word_hits(msg, m)]
+    said_no = [span for span in spans if span is not None]
+    said_yes = None in spans
     if said_no and said_yes:
         return "conflict", m.span
     if said_no:
-        start, hit = said_no[0]
-        return "exclude", msg[start : hit.end()]
-    return ("exclude" if m.negated else "include"), m.span
+        start, end = said_no[0]
+        return "exclude", msg[start:end]
+    return "include", m.span
 
 
 def _admit(msg: str, mentions: list[Mention], q: Query) -> list[Mention]:
-    """Keep the mentions whose span really is in the message; note each one dropped."""
+    """Keep only grounded mentions, and explain each rejected one."""
     kept = []
     for m in mentions:
-        if _find(msg, m.span):
-            kept.append(m)
-        else:
+        places = _places(msg, m.span)
+        if not places:
             q.notes.append(f"dropped {m.kind} '{m.raw}': span '{m.span}' is not in the message")
+        elif not _supported(m, msg, places):
+            q.notes.append(f"dropped {m.kind} '{m.raw}': not supported by span '{m.span}'")
+        else:
+            kept.append(m)
     return kept
 
 
-def _is_negated_at(msg: str, span: str) -> bool:
-    """True when a negation phrase sits right before this span in the message."""
-    place = _find(msg, span)
-    return place is not None and negation_start(msg, place[0]) is not None
+def _readd_negated(msg: str, mentions: list[Mention], q: Query, snapshot: Snapshot) -> None:
+    """Recover exclusions and unsupported catalog features missed by a model parse."""
+    for m in rules_parse(msg, snapshot).mentions:
+        exclusion = m.negated and m.kind in ("color", "attribute", "occasion")
+        feature = (
+            m.kind == "attribute" and m.field is None
+            and UNSUPPORTED_FEATURE_RE.fullmatch(m.raw)
+        )
+        if not (exclusion or feature):
+            continue
+        if not any(old.kind == m.kind and _word_hits(old.span, m) for old in mentions):
+            mentions.append(m)
+            q.notes.append(f"ledger re-added {m.kind} '{m.raw}'")
 
 
 def _split_polarity(
@@ -224,7 +288,8 @@ def _map_measures(msg: str, mentions: list[Mention], q: Query, kind: str) -> Non
     spans: list[str] = []
     for m in (m for m in mentions if m.kind == kind):
         digits = re.search(r"\d+", m.raw)
-        if m.negated or _is_negated_at(msg, m.span) or not digits or int(digits.group()) <= 0:
+        if (not digits or int(digits.group()) <= 0 or m.negated
+                or any(negation_span(msg, *p) for p in _places(msg, m.span))):
             q.unhandled.append(Unhandled(m.span, "no_filter"))
             continue
         number = int(digits.group())
@@ -291,7 +356,15 @@ def _map_occasions(msg: str, mentions: list[Mention], q: Query, snapshot: Snapsh
 def _map_prices(mentions: list[Mention], q: Query) -> None:
     """Turn price mentions into one constraint per bound, or ask the shopper."""
     for m in (m for m in mentions if m.kind == "price"):
+        amounts = find_amounts(m.span)
+        if any(is_non_price(m.span, a) for a in amounts) and not any(
+            not is_non_price(m.span, a) for a in amounts
+        ):
+            continue
         result = price_constraints(m.span, m.bound)
+        if (m.bound is None and result == "clarify:budget_unreadable"
+                and any(amount_has_money_context(m.span, a) for a in amounts)):
+            result = price_constraints(m.span, "max")
         if isinstance(result, str):
             reason = result.removeprefix("clarify:")
             _clarify(q, reason)
@@ -301,34 +374,30 @@ def _map_prices(mentions: list[Mention], q: Query) -> None:
             _add(q, Constraint("price", cast(Op, op), (value,), m.span))
 
 
-def _map_extras(mentions: list[Mention], q: Query) -> None:
+def _map_extras(msg: str, mentions: list[Mention], q: Query) -> None:
     """Fill sort, price_rel and style; anything else is unhandled and said so."""
     for m in mentions:
-        text = f"{m.raw} {m.span}".replace("_", " ")
-        if m.kind == "sort":
-            asc, desc = SORT_ASC_RE.search(text), SORT_DESC_RE.search(text)
-            if m.raw == "price_asc" or (asc and not desc):
-                value = "price_asc"
-            elif m.raw == "price_desc" or (desc and not asc):
-                value = "price_desc"
-            else:
-                q.unhandled.append(Unhandled(m.span, "no_filter"))
-                continue
-            if q.sort not in (None, value):
-                _clarify(q, "value_conflict")
-                q.notes.append("asked for both cheapest and most expensive first")
-            q.sort = cast(Literal["price_asc", "price_desc"], value)
-        elif m.kind == "price_rel":
-            if m.raw == "not_expensive" or NOT_EXPENSIVE_RE.search(text):
-                q.price_rel = "not_expensive"
-            else:
-                q.unhandled.append(Unhandled(m.span, "no_filter"))
-        elif m.kind == "style":
-            if m.raw == "not_flashy" or NOT_FLASHY_RE.search(text):
-                if "not_flashy" not in q.style:
+        for pattern in _EXTRA_PATTERNS.get(m.kind, ()):
+            for hit in pattern.finditer(m.span):
+                excluded = [
+                    negation_span(msg, start + hit.start(), start + hit.end())
+                    for start, _ in _places(msg, m.span)
+                ]
+                neg = next((span for span in excluded if span is not None), None)
+                if neg and not re.match(r"not\b", hit.group(), re.I):
+                    unhandled = Unhandled(msg[neg[0]:neg[1]], "no_filter")
+                    if unhandled not in q.unhandled:
+                        q.unhandled.append(unhandled)
+                elif m.kind == "sort":
+                    value = "price_asc" if pattern is SORT_ASC_RE else "price_desc"
+                    if q.sort not in (None, value):
+                        _clarify(q, "value_conflict")
+                        q.notes.append("asked for both cheapest and most expensive first")
+                    q.sort = value
+                elif m.kind == "price_rel":
+                    q.price_rel = "not_expensive"
+                elif m.kind == "style" and "not_flashy" not in q.style:
                     q.style.append("not_flashy")
-            else:
-                q.unhandled.append(Unhandled(m.span, "no_filter"))
 
 
 def _budget_tripwire(msg: str, mentions: list[Mention], q: Query) -> None:
@@ -339,17 +408,18 @@ def _budget_tripwire(msg: str, mentions: list[Mention], q: Query) -> None:
     it is only noted as exempt.
     """
     used = [
-        (h.start(), h.end())
-        for m in mentions
-        for h in re.finditer(re.escape(m.span), msg, re.IGNORECASE)
+        place for m in mentions if m.kind == "price" for place in _places(msg, m.span)
     ]
     has_cue = PRICE_CUE_RE.search(msg) is not None
     for amount in find_amounts(msg):
-        if is_count_or_ordinal(amount.span, msg, amount.start):
+        if is_non_price(msg, amount):
+            continue
+        if amount_is_approximate(msg, amount):
+            _clarify(q, "budget_unreadable")
             continue
         if any(s <= amount.start and amount.end <= e for s, e in used):
             continue
-        if has_cue:
+        if has_cue or amount_has_money_context(msg, amount):
             _clarify(q, "budget_unreadable")
             q.notes.append(f"unused amount '{amount.span}' next to a price word")
         else:
@@ -374,6 +444,8 @@ def build_query(
         return q
 
     mentions = _admit(msg, parse.mentions, q)
+    if parse.source != "rules":
+        _readd_negated(msg, mentions, q, snapshot)
     not_stocked = _map_category(mentions, q)
     _map_colors(msg, mentions, q)
     _map_sizes(msg, mentions, q, snapshot)
@@ -382,10 +454,12 @@ def build_query(
     _map_attributes(msg, mentions, q, snapshot)
     _map_occasions(msg, mentions, q, snapshot)
     _map_prices(mentions, q)
-    _map_extras(mentions, q)
+    _map_extras(msg, mentions, q)
     _budget_tripwire(msg, mentions, q)
 
     if not_stocked and q.category() is None and q.clarify_reason != "value_conflict":
         q.route = "out_of_catalog"
         q.clarify_reason = None
+    elif not (q.constraints or q.unhandled or q.sort or q.price_rel or q.style):
+        _clarify(q, "no_referent")
     return q

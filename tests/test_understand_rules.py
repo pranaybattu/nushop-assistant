@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import pytest
 
+from eval.oracle import load_rows, solve
 from nushop.build.snapshot import load_snapshot
 from nushop.engine import run
 from nushop.types import Constraint, Gap, Mention, Parse, Query, Result, Snapshot, Unhandled
@@ -292,3 +293,123 @@ def test_follow_up_cue_is_flagged_and_degraded_mode_is_named(snap: Snapshot) -> 
     q = build_query("then show white", parse, snap, degraded_reason="no_key")
     assert "no_context" in q.notes
     assert q.mode == "degraded:no_key"
+
+
+@pytest.mark.parametrize("mention", [
+    Mention("color", "Maroon", "kurta"), Mention("size", "XL", "kurta"),
+    Mention("attribute", "cotton", "kurta", field="material"),
+    Mention("occasion", "wedding", "kurta"), Mention("waist", "32", "kurta"),
+    Mention("category", "shirt", "kurta"), Mention("sort", "price_asc", "kurta"),
+    Mention("price_rel", "not_expensive", "kurta"), Mention("style", "not_flashy", "kurta"),
+])
+def test_a_real_span_cannot_support_invented_words(snap: Snapshot, mention: Mention) -> None:
+    """A word the shopper did say cannot ground a different filter."""
+    parse = Parse("product", [Mention("category", "kurta", "kurta"), mention], source="llm")
+    q = build_query("kurta", parse, snap)
+    assert shape(q) == {("category", "in", ("Kurtas",))}
+    assert q.sort is None and q.price_rel is None and not q.style
+    assert any("not supported by span" in n for n in q.notes)
+
+
+@pytest.mark.parametrize("message", [
+    "maroon? no", "kurta, maroon not needed", "kurta nahi maroon",
+    "kurta don't show maroon", "kurta dont want maroon", "kurta do not include maroon",
+])
+def test_negation_grammar(snap: Snapshot, message: str) -> None:
+    """Both parsers must derive polarity from the shopper's actual wording."""
+    parse = Parse("product", [Mention("color", "maroon", "maroon")], source="llm")
+    for q in (ask(message, snap), build_query(message, parse, snap)):
+        assert ("color", "not_in", ("Maroon",)) in shape(q)
+        assert not any(c.field == "color" and c.op == "in" for c in q.constraints)
+
+
+@pytest.mark.parametrize("message, mention", [
+    ("not cheap kurta", Mention("price_rel", "cheap", "cheap")),
+    ("not so cheap", Mention("price_rel", "cheap", "cheap")),
+    ("kurta not cheapest", Mention("sort", "cheapest", "cheapest")),
+    ("kurta, not the cheapest", Mention("sort", "cheapest", "cheapest")),
+    ("not simple", Mention("style", "simple", "simple")),
+    ("not subtle", Mention("style", "subtle", "subtle")),
+])
+def test_negated_extras_are_unhandled(snap: Snapshot, message: str, mention: Mention) -> None:
+    """Negating a supported preference does not turn it into a positive preference."""
+    for q in (ask(message, snap), build_query(message, Parse("product", [mention]), snap)):
+        assert q.unhandled and all(u.reason == "no_filter" for u in q.unhandled)
+        assert q.sort is None and q.price_rel is None and not q.style
+
+
+@pytest.mark.parametrize("message", [
+    "small budget kurta", "I have a small budget", "kurta with a small budget of 1500",
+    "low budget kurta", "tight budget kurta", "limited budget kurta",
+])
+def test_budget_adjective_is_not_a_size(snap: Snapshot, message: str) -> None:
+    """Budget adjectives map to price feel, not garment size."""
+    q = ask(message, snap)
+    assert q.price_rel == "not_expensive" and not any(c.field == "size" for c in q.constraints)
+    if "1500" in message:
+        assert ("price", "le", (1500,)) in shape(q)
+    if "small" in message:
+        hostile = Parse("product", [Mention("size", "S", "small")], source="llm")
+        assert not any(c.field == "size" for c in build_query(message, hostile, snap).constraints)
+
+
+@pytest.mark.parametrize("message", [
+    "kurta ₹1500", "rs 1500", "inr 1500", "1.5k", "1500 rupees", "1500 se kam", "price 1500",
+])
+def test_money_without_a_directional_cue(snap: Snapshot, message: str) -> None:
+    """Marked amounts get a strict cap; a model omission must stop the search."""
+    assert ("price", "lt", (1500,)) in shape(ask(message, snap))
+    q = build_query(message, Parse("product", source="llm"), snap)
+    assert (q.route, q.clarify_reason) == ("clarify", "budget_unreadable")
+
+
+@pytest.mark.parametrize("message", ["around 1500", "kurta approx. ₹1500"])
+def test_approximate_money_needs_clarification(snap: Snapshot, message: str) -> None:
+    """An approximate budget cannot be enforced as an exact cap."""
+    q = ask(message, snap)
+    assert (q.route, q.clarify_reason) == ("clarify", "budget_unreadable")
+
+
+@pytest.mark.parametrize("tail", [
+    "with pockets", "no embroidery", "without embroidery", "short sleeve", "not long",
+])
+def test_unmapped_features_are_not_silent(snap: Snapshot, tail: str) -> None:
+    """Recognizable feature requests survive both the rules and omission by the model."""
+    msg = f"kurta {tail}"
+    parse = Parse("product", [Mention("category", "kurta", "kurta")], source="llm")
+    for q in (ask(msg, snap), build_query(msg, parse, snap)):
+        assert any(u.reason == "no_filter" for u in q.unhandled)
+
+
+def test_omitted_negated_color_is_recovered(snap: Snapshot) -> None:
+    """A model returning only the category cannot drop a color exclusion."""
+    parse = Parse("product", [Mention("category", "kurta", "kurta")], source="llm")
+    q = build_query("kurta not maroon", parse, snap)
+    assert Constraint("color", "not_in", ("Maroon",), "not maroon") in q.constraints
+    assert any(n.startswith("ledger re-added") for n in q.notes)
+
+
+def test_empty_product_parse_does_not_browse_the_catalog(snap: Snapshot) -> None:
+    """A model product route with no referent is not a whole-catalog search."""
+    q = build_query("hello there", Parse("product", source="llm"), snap)
+    assert (q.route, q.clarify_reason) == ("clarify", "no_referent")
+
+
+@pytest.mark.parametrize("message, extra, price_rel", [
+    ("kurta don't show maroon", [{"field": "color", "op": "not_in", "values": ["Maroon"]}], None),
+    ("small budget kurta", [], "not_expensive"),
+    ("kurta ₹1500", [{"field": "price", "op": "lt", "values": [1500]}], None),
+])
+def test_corrected_rules_against_oracle(
+    snap: Snapshot, message: str, extra: list[dict], price_rel: str | None,
+) -> None:
+    """Every shown offer qualifies and the full qualifying count matches the oracle."""
+    category = {"field": "category", "op": "in", "values": ["Kurtas"]}
+    expected = solve(load_rows("data/raw/catalog.json"), {
+        "constraints": [category, *extra], "price_rel": price_rel,
+    })
+    result = run(ask(message, snap), snap)
+    shown = {(v.pid, v.sku) for card in result.cards for v in card.variants}
+    assert shown and shown <= expected["offers"]
+    assert totals(result)[0] == len(expected["offers"])
+    assert result.cutoff == expected["cutoff"]

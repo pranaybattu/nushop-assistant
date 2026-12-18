@@ -1,8 +1,6 @@
 """One JSON line per message, so we can see what happened after the fact.
 
-The trace stores a hash of the message, not the message itself. The raw text
-goes to a separate gitignored file, which keeps shopper words out of anything
-we share (eval reports, bug tickets).
+The trace stores a hash of the message, not the message itself.
 """
 
 from __future__ import annotations
@@ -34,11 +32,9 @@ def new_trace(message: str) -> dict[str, Any]:
     }
 
 
-def write_trace(record: dict[str, Any], message: str) -> None:
-    """Finish the record and append it (plus the raw text, separately)."""
+def write_trace(record: dict[str, Any]) -> None:
+    """Finish and append the metadata-only trace."""
     record["latency_ms_total"] = round((time.perf_counter() - record.pop("_t0")) * 1000, 1)
     d = log_dir()
     with open(d / "trace.jsonl", "a") as f:
         f.write(json.dumps(record, default=str) + "\n")
-    with open(d / "raw.jsonl", "a") as f:
-        f.write(json.dumps({"trace_id": record["trace_id"], "message": message}) + "\n")

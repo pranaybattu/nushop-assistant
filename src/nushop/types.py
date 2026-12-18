@@ -109,7 +109,7 @@ class Snapshot:
 # Understanding a message
 # ---------------------------------------------------------------------------
 
-Route = Literal["product", "help", "chitchat", "out_of_catalog", "clarify"]
+Route = Literal["product", "help", "chitchat", "out_of_catalog", "clarify", "off_topic"]
 MentionKind = Literal[
     "category", "color", "size", "waist", "inseam", "price",
     "attribute", "occasion", "style", "sort", "price_rel",

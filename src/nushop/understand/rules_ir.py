@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import re
 
-from nushop.numerals import find_amounts, is_count_or_ordinal
+from nushop.numerals import Amount, find_amounts, is_count_or_ordinal
 from nushop.policy import (
     AFTER_CUE_RE,
     CATEGORY_ALIASES,
@@ -37,14 +37,18 @@ FILTER_FIELDS = (
 
 _NEGATORS = (
     r"(?:(?<![\w'])(?:not|no|non|never|except|excluding|without|avoid|other\s+than"
-    r"|apart\s+from|anything\s+but)"
-    r"|(?:n't|do\s+not|does\s+not)(?:\s+(?:want|like|need))?)"
+    r"|apart\s+from|anything\s+but|nahi)"
+    r"|(?:\b\w+n't|\bdont|\bdo\s+not|\bdoes\s+not)"
+    r"(?:\s+(?:want|like|need|show|give|include))?)"
 )
 _FILLERS = r"(?:too|very|so|really|a|an|the|any|in|of|with|for)"
 # A negator, then only small filler words, then optionally "x or" / "x nor" so that
 # "not navy or maroon" covers maroon too. Anything else in between ends the negation.
 _NEGATION_BEFORE = re.compile(
     rf"{_NEGATORS}[\s-]+(?:{_FILLERS}\s+)*(?:[\w-]+\s+(?:or|nor)\s+)*$", re.IGNORECASE
+)
+_NEGATION_AFTER = re.compile(
+    r"\W{0,2}\s*(?:nope|no|nahi|not\s+(?:needed|wanted|required))\b", re.IGNORECASE
 )
 
 
@@ -55,6 +59,15 @@ def negation_start(text: str, pos: int) -> int | None:
     """
     found = _NEGATION_BEFORE.search(text[:pos])
     return found.start() if found else None
+
+
+def negation_span(text: str, start: int, end: int) -> tuple[int, int] | None:
+    """Return a word's span enlarged to include its leading or trailing negation."""
+    before = negation_start(text, start)
+    after = _NEGATION_AFTER.match(text, end)
+    if before is not None or after:
+        return (before if before is not None else start, after.end() if after else end)
+    return None
 
 
 def word_matches(text: str, raw: str) -> list[re.Match[str]]:
@@ -126,9 +139,10 @@ _COLOR_RE = re.compile(
 )
 
 _SIZE_WORDS = sorted((k for k in SIZE_ALIASES if len(k) > 1), key=len, reverse=True)
+SIZE_CONTEXT_RE = re.compile(r"[\s-]+(?:budget|price|range|length|pockets?)\b", re.I)
 _SIZE_WORD_RE = re.compile(
     r"(?<![\w'])(?:" + "|".join(r"\s+".join(map(re.escape, k.split())) for k in _SIZE_WORDS)
-    + r")(?![\w'])",
+    + rf")(?![\w'])(?!{SIZE_CONTEXT_RE.pattern})",
     re.IGNORECASE,
 )
 _SIZE_LETTER_RE = re.compile(r"(?<![\w'])[sml](?![\w'])", re.IGNORECASE)
@@ -151,7 +165,8 @@ _LONE_WAIST_RANGE = range(26, 45)
 
 NOT_EXPENSIVE_RE = re.compile(
     r"(?<![\w])(?:not\s+(?:(?:too|very|so|that|the)\s+)*(?:most\s+)?(?:expensive|pricey)"
-    r"(?:\s+ones?)?|inexpensive|cheap|affordable|budget[\s-]friendly)(?![\w])",
+    r"(?:\s+ones?)?|inexpensive|cheap|affordable|budget[\s-]friendly"
+    r"|(?:small|low|tight|limited|modest)[\s-]+budget)(?![\w])",
     re.IGNORECASE,
 )
 SORT_ASC_RE = re.compile(
@@ -175,6 +190,10 @@ _NEEDS_NOUN = {
 # "short sleeve" is not the "short" cut. "none" is noise as a shopper word.
 _NOT_FOLLOWED_BY = {"short": r"(?![\s-]*sleeve)"}
 _NEVER_SCANNED = {"none"}
+UNSUPPORTED_FEATURE_RE = re.compile(
+    r"\b(?:embroider\w*|pocket\w*|linings?|collar\w*|(?:short|long)[\s-]+sleeves?"
+    r"|sleeve[\s-]+length|long)\b", re.IGNORECASE
+)
 
 # Route words (DESIGN v3 section 5, plus the two rows the brief lists without a word).
 _HELP_RE = re.compile(
@@ -201,6 +220,33 @@ _RANGE_LEAD = re.compile(r"\b(between|from)\s+$", re.IGNORECASE)
 _RANGE_GAP = re.compile(r"\s*(?:to|-|–|—)\s*", re.IGNORECASE)
 _BETWEEN_GAP = re.compile(r"\s*(?:and|to|-|–|—)\s*", re.IGNORECASE)
 _PLUS_AFTER = re.compile(r"\s*\+")
+_APPROX_BEFORE = re.compile(r"\b(?:around|about|approx(?:imately)?\.?)\s*$", re.I)
+_PRICE_BEFORE = re.compile(r"\bprice\s*[:=]?\s*$", re.I)
+_MONEY_MARK = re.compile(r"^(?:₹|rs\.?|inr)|(?:k|rs|inr|/-)$", re.I)
+_MONEY_AFTER = re.compile(r"\s*(?:rupees?|rs|inr|bucks)\b", re.I)
+_SE_KAM = re.compile(r"\s*se\s+kam\b", re.I)
+_DISCOUNT_AFTER = re.compile(r"\s*%|\s+(?:off|percent\s+off)\b", re.I)
+
+
+def amount_is_approximate(msg: str, amount: Amount) -> bool:
+    """Approximate prices don't say which side of the number is acceptable."""
+    return _APPROX_BEFORE.search(msg[:amount.start]) is not None
+
+
+def amount_has_money_context(msg: str, amount: Amount) -> bool:
+    """Recognize money even without an explicit comparison word."""
+    return bool(
+        _MONEY_MARK.search(amount.span) or _MONEY_AFTER.match(msg, amount.end)
+        or _SE_KAM.match(msg, amount.end) or _PRICE_BEFORE.search(msg[:amount.start])
+        or amount_is_approximate(msg, amount)
+    )
+
+
+def is_non_price(msg: str, amount: Amount) -> bool:
+    """Discounts, counts and measurements are not asking prices."""
+    return bool(_DISCOUNT_AFTER.match(msg, amount.end)) or is_count_or_ordinal(
+        amount.span, msg, amount.start
+    )
 
 
 class _Scan:
@@ -226,9 +272,9 @@ class _Scan:
                  field: str | None = None) -> None:
         """Record a word mention, pulling a negation phrase in front of it into the span."""
         start, end = match.start(), match.end()
-        neg = negation_start(self.msg, start)
-        if neg is not None and self.free(neg, end):
-            start = neg
+        neg = negation_span(self.msg, start, end)
+        if neg is not None and self.free(*neg):
+            start, end = neg
         mention = Mention(kind, raw, self.msg[start:end], negated=neg is not None, field=field)
         self.add(start, end, mention)
 
@@ -260,7 +306,7 @@ def _scan_phrases(scan: _Scan) -> None:
     ]
     for pattern, kind, raw in phrases:
         for m in pattern.finditer(scan.msg):
-            scan.add(m.start(), m.end(), Mention(kind, raw, m.group(0)))
+            scan.add_word(m, kind, raw)
 
 
 def _scan_measures(scan: _Scan) -> None:
@@ -275,9 +321,9 @@ def _scan_measures(scan: _Scan) -> None:
 
 
 def _scan_prices(scan: _Scan) -> None:
-    """Find price phrases: a cue plus an amount, or a range. A bare amount is left alone."""
+    """Find ranges, comparisons and money marked by currency or nearby price words."""
     msg = scan.msg
-    amounts = [a for a in find_amounts(msg) if not is_count_or_ordinal(a.span, msg, a.start)]
+    amounts = [a for a in find_amounts(msg) if not is_non_price(msg, a)]
     skip_next = False
     for i, amount in enumerate(amounts):
         if skip_next:
@@ -288,6 +334,7 @@ def _scan_prices(scan: _Scan) -> None:
         lead = _RANGE_LEAD.search(before)
         following = amounts[i + 1] if i + 1 < len(amounts) else None
         start, end = amount.start, amount.end
+        bound = None
         if following and (lead or not cue):
             gap = _BETWEEN_GAP if lead and lead.group(1).lower() == "between" else _RANGE_GAP
             if gap.fullmatch(msg[amount.end : following.start]):
@@ -301,11 +348,19 @@ def _scan_prices(scan: _Scan) -> None:
                 start = negator.start() if negator else start
             else:
                 after = _PLUS_AFTER.match(msg, amount.end) or AFTER_CUE_RE.match(msg, amount.end)
-                if after is None:
+                if after:
+                    end = after.end()
+                elif amount_has_money_context(msg, amount):
+                    before_mark = _APPROX_BEFORE.search(before) or _PRICE_BEFORE.search(before)
+                    after_mark = _SE_KAM.match(msg, end) or _MONEY_AFTER.match(msg, end)
+                    start = before_mark.start() if before_mark else start
+                    end = after_mark.end() if after_mark else end
+                    bound = "max"
+                else:
                     continue
-                end = after.end()
         span = msg[start:end]
-        scan.add(start, end, Mention("price", span, span))
+        # A budget adjective can share the cue, but no other mention owns its amount.
+        scan.add(amount.start, end, Mention("price", span, span, bound=bound))
 
 
 def _scan_colors(scan: _Scan) -> None:
@@ -361,12 +416,21 @@ def _scan_sizes(scan: _Scan) -> None:
             scan.add_word(m, "size", m.group(0))
 
 
+def _scan_unsupported(scan: _Scan) -> None:
+    """Keep recognizable feature requests the catalog vocabulary could not map."""
+    for m in UNSUPPORTED_FEATURE_RE.finditer(scan.msg):
+        if m.group(0).lower() != "long" or negation_span(scan.msg, *m.span()) is not None:
+            scan.add_word(m, "attribute", m.group(0))
+
+
 def _scan_lone_waist(scan: _Scan) -> None:
     """In a trousers message, read a spare 26-44 number as a waist ("trousers in 32")."""
     if scan.category() != "Trousers":
         return
     for m in _LONE_NUMBER.finditer(scan.msg):
-        if int(m.group(1)) in _LONE_WAIST_RANGE:
+        if int(m.group(1)) in _LONE_WAIST_RANGE and not re.search(
+            r"\b(?:length|inseam)\s*[:=]?\s*$", scan.msg[:m.start()], re.I
+        ):
             scan.add_word(m, "waist", m.group(1))
 
 
@@ -395,6 +459,7 @@ def rules_parse(message: str, snapshot: Snapshot) -> Parse:
     _scan_prices(scan)
     _scan_colors(scan)
     _scan_terms(scan, snapshot)
+    _scan_unsupported(scan)
     _scan_sizes(scan)
     _scan_lone_waist(scan)
 
