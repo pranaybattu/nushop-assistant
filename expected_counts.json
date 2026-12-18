@@ -1,0 +1,10 @@
+{
+  "bare_products": 53,
+  "null_leaf": 23,
+  "duplicate_skus": 3,
+  "price_over_mrp": 12,
+  "variants": 537,
+  "in_stock": 436,
+  "current_articles": 11,
+  "help_units": 22
+}
